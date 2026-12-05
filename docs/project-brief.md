@@ -49,3 +49,8 @@ SuperMarkdown 首先服务于开发者本人，目标是在 Windows 上直接编
 ## 2026-11-23：Tauri 正式主线
 
 Tauri v0.5.0 已发布为 Windows x64 最新稳定版，并通过 PR #1 合并至 `main`（merge commit `75b7397e9de72d648fd603b93429d579993be0ae`）。Tauri 作为唯一正式发行线；Electron v0.4.0 历史 Release 保留，Electron 宿主与回归测试暂时保留，不再发布新的 Electron 正式包。真实 Windows 中文输入法、文件关联、拖放、WebView2 离线部署和性能对照按 `docs/tauri-0.5.0-acceptance.md` 继续验收。
+
+## 2026-12-04：0.6.0 体验版（测试分支）
+
+- 分支 `test/windows-preview-20261203` 汇总 PR #30（图片拖放绑定原文档）与 PR #31（独立离线 HTML 导出），并补充两项功能的集成测试与文档；版本号升至 0.6.0，tag `v0.6.0` 触发 Tauri 发布工作流。
+- 该版本定位为体验版：HTML 导出仍在开发中（公式/图表回退源码、样式与本地图片内联有限制），图片拖放上下文修复待真实 Windows 验收；两个 PR 尚未合并到 main，稳定线仍为 0.5.0。

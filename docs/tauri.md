@@ -1,6 +1,6 @@
 # SuperMarkdown Tauri 2 后端
 
-状态：**0.5.0 已作为 Windows x64 正式版发布并合并到 main**（tag `v0.5.0`，合并 PR #1，merge commit `75b7397e9de72d648fd603b93429d579993be0ae`）。Windows CI 的 Rust 测试、现有 Node.js 测试、静态检查和 NSIS 构建均通过。中文输入法、文件关联、拖放、WebView2 离线安装、性能等真实 Windows 人工验收仍需继续完成。
+状态：**0.5.0 已作为 Windows x64 正式版发布并合并到 main**（tag `v0.5.0`，合并 PR #1，merge commit `75b7397e9de72d648fd603b93429d579993be0ae`）。**0.6.0 体验版**基于 main 之上的 `test/windows-preview-20261203` 分支发布，汇总了 PR #30（图片拖放上下文修复）与 PR #31（离线 HTML 导出），尚未合并到 main；正式合入前需先在目标 Windows 设备验收。Windows CI 的 Rust 测试、现有 Node.js 测试、静态检查和 NSIS 构建均通过。中文输入法、文件关联、拖放、WebView2 离线安装、性能等真实 Windows 人工验收仍需继续完成。
 
 ## 目标
 
