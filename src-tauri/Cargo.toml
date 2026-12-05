@@ -1,6 +1,6 @@
 [package]
 name = "supermarkdown"
-version = "0.5.0"
+version = "0.6.0"
 description = "SuperMarkdown Windows Markdown editor"
 authors = ["Chenzy-zero"]
 edition = "2021"

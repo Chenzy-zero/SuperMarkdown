@@ -1,6 +1,6 @@
 # SuperMarkdown
 
-面向 Windows 的 Markdown 可视编辑器。应用源码位于 `src/app/`，目前正式发布版本为 **0.5.0（Tauri 2）**。
+面向 Windows 的 Markdown 可视编辑器。应用源码位于 `src/app/`，目前最新发布为 **0.6.0 体验版（Tauri 2）**，稳定版为 0.5.0。
 
 当前已完成新建、打开、编辑、保存、另存为、关闭保护及未保存草稿恢复的文件操作闭环，并逐步实现了本地图片资源、查找替换与无损编辑保护。更完整的 Markdown 表格键盘操作、复杂选区和 Windows 输入法兼容性仍需实机验收。
 
@@ -16,6 +16,7 @@
 - [0.3.1 正文缩放与主题调整](docs/releases/0.3.1.md)
 - [0.4.0 文档统计、编码与差异对比](docs/releases/0.4.0.md)
 - [0.5.0 Tauri 2 Windows x64 正式版](https://github.com/Chenzy-zero/SuperMarkdown/releases/tag/v0.5.0)
+- [0.6.0 体验版：图片拖放修复与离线 HTML 导出](https://github.com/Chenzy-zero/SuperMarkdown/releases/tag/v0.6.0)
 - [文件保存与恢复说明](docs/saving-and-recovery.md)
 - 历史 `v0.1.0` 是不支持正文保存的验证版本；升级前请先复制保留旧窗口中的内容。
 
@@ -132,7 +133,7 @@ pnpm dist:win
 
 其中 `test:app` 使用真实 Electron 编辑器做旧版 UI 回归；`dist:win` 生成 Electron 安装包，仅用于历史版本对照。Tauri 的正式构建请使用 `pnpm build:tauri`。
 
-Tauri v0.5.0 的人工验收项目见 [Tauri 0.5.0 验收清单](docs/tauri-0.5.0-acceptance.md)。正式版安装包尚未进行代码签名；安装、覆盖安装、文件关联、中文输入法、拖放和 WebView2 离线部署仍需在目标 Windows 设备验证。
+Tauri v0.5.0 与 v0.6.0 的人工验收项目见 [Tauri 0.5.0 验收清单](docs/tauri-0.5.0-acceptance.md) 与 [0.6.0 版本说明](docs/releases/0.6.0.md)。安装包尚未进行代码签名；安装、覆盖安装、文件关联、中文输入法、拖放和 WebView2 离线部署仍需在目标 Windows 设备验证。
 
 ## 项目资料
 
@@ -143,7 +144,7 @@ Tauri v0.5.0 的人工验收项目见 [Tauri 0.5.0 验收清单](docs/tauri-0.5.
 `pnpm test:documents` 使用隔离文件检查行数字符数、实际编码字节、不可编码字符保护，以及两篇未保存文档的只读比较和差异跳转。
 
 
-## Tauri 2 桌面主线（当前正式版 0.5.0）
+## Tauri 2 桌面主线（0.6.0 体验版 / 0.5.0 稳定版）
 
 Tauri 2 位于 `src-tauri/`，自 v0.5.0 起是唯一正式发行线。Electron v0.4.0 历史 Release 保留，Electron 源码暂用于兼容测试，不再发布新的 Electron 正式包。
 
