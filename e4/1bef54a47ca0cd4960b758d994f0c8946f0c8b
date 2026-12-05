@@ -1,0 +1,14 @@
+.github/workflows/tauri-release.yml
+  h_cae10d7367761d 61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e41bef54a47ca0cd4960b758d994f0c8946f0c8b",
+  "prompts": {},
+  "humans": {
+    "h_cae10d7367761d": {
+      "author": "chenzy-zero <czy6633223@gmail.com>"
+    }
+  }
+}
