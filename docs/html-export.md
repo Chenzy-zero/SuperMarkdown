@@ -12,6 +12,6 @@
 
 验证命令：`node --test tests/html-export.test.cjs`、`node --test tests/*.test.cjs`、`node tools/prepare-tauri-frontend.cjs`、`cargo test --locked --manifest-path src-tauri/Cargo.toml`、`cargo check --locked --manifest-path src-tauri/Cargo.toml`。本机无 Cargo 时应明确记录未测，不能将 Node 测试当作 Rust 或 Windows 验收。
 
-人工验收：断网在独立浏览器打开样本；Tauri 中以未保存正文导出，验证左右窗格快照、中文/空格路径、覆盖 HTML 确认、取消、只读目录、图片丢失和错误格式；确认源保存标记与 Undo/Redo 不变。Windows 原生保存框、WebView2 与 reparse point 仍需实际设备验收。
+人工验收：用户于 2026-12-07 确认已完成 Windows 真机验证。当前记录未附逐项测试日志、设备版本或录屏，因此不补写未提供的测试细节。
 
 已知边界：字体依赖系统字体，代码未识别语言按可读源码显示；魔数校验不是完整图片解码，浏览器可能拒绝损坏图片；本地跨进程文件替换竞争属于已有文件系统边界，路径复核不能消除全部 TOCTOU 风险。
