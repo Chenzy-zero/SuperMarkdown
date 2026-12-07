@@ -1,6 +1,7 @@
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
 import { collectImageReferences, formatAssetAudit } from './asset-audit.mjs';
+import { bindAssetMigration } from './asset-migration.mjs';
 import { bindEncodingMenu } from './encoding-menu.mjs';
 import { bindComparison } from './comparison.mjs';
 import { bindFindPanel } from './find-panel.mjs';
@@ -1487,6 +1488,30 @@ async function inspectCurrentAssets() {
   }
 }
 
+const assetMigration = bindAssetMigration({
+  dialog: $('asset-migration-dialog'), form: $('asset-migration-form'), input: $('asset-migration-name'),
+  report: $('asset-migration-report'), cancel: $('asset-migration-cancel'),
+  preview: request => window.workspaceFiles.previewAssetMigration(request).then(unwrap),
+  copy: request => window.workspaceFiles.copyAssetMigration(request).then(unwrap),
+  onSuccess: async target => {
+    $('status').textContent = '已创建迁移副本 · ' + target;
+    if (rootFolder) await refreshFolder();
+  },
+});
+function migrateCurrentAssets() {
+  const item = focusedDoc();
+  if (!item?.file || item.kind !== 'markdown' || !canRenameFiles() || document.querySelector('dialog[open]')) {
+    showError(new Error('请先保存或打开 Markdown，并完成当前文件操作。')); return;
+  }
+  capture(); secondary?.capture();
+  if (isDirty(item) || item.externalChanged || item.missing) {
+    showError(new Error('请先保存或重新载入 Markdown，再迁移图片。')); return;
+  }
+  const name = item.name.replace(/(\.[^.]+)$/, ' - 副本$1');
+  assetMigration.open({ documentKey: item.file.key, revision: item.file.revision,
+    openKeys: documents.flatMap(entry => entry.file?.key ? [entry.file.key] : []) }, name);
+}
+
 const captureBoth = () => { capture(); secondary?.capture(); };
 encodingMenu = bindEncodingMenu({ current: focusedDoc, capture: captureBoth, isDirty,
   convert: (item, format) => saveDocument(item, false, format),
@@ -1497,7 +1522,7 @@ workbench = bindWorkbench({ preferences: startup.preferences, setMode, setLayout
   getDocument: focusedDoc, getMode: () => activePane === 'right' ? secondary?.mode : mode,
   compareFiles: () => comparison.open(), canCompare: () => !$('compare-files').disabled,
   getLayout: () => layout, closeCurrent: () => focusedDoc() && closeDocuments([focusedDoc().key]),
-  exportHtml: exportCurrentHtml, inspectAssets: inspectCurrentAssets,
+  exportHtml: exportCurrentHtml, inspectAssets: inspectCurrentAssets, migrateAssets: migrateCurrentAssets,
   findCurrent: () => findPanel?.open(), replaceCurrent: () => findPanel?.openReplace(), onError: showError });
 
 findPanel = bindFindPanel({

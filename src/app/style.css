@@ -383,3 +383,6 @@ main { border-radius:12px 12px 0 0; }
 
 #asset-audit-dialog { width:min(720px, 90vw); }
 #asset-audit-report { max-height:55vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; padding:12px; border:1px solid var(--border); border-radius:6px; }
+
+#asset-migration-name { width:100%; margin-top:10px; padding:9px; font:inherit; border:1px solid var(--border); background:var(--surface); color:var(--text); border-radius:5px; }
+#asset-migration-report { white-space:pre-wrap; overflow-wrap:anywhere; max-height:40vh; overflow:auto; font:inherit; }

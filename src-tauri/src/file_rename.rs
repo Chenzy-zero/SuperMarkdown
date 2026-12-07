@@ -31,7 +31,7 @@ pub(crate) struct RenameResult {
     id: String, old_key: String, key: String, path: String, name: String, revision: String,
 }
 
-fn redirected(info: &fs::Metadata) -> bool {
+pub(crate) fn redirected(info: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -40,7 +40,7 @@ fn redirected(info: &fs::Metadata) -> bool {
     info.file_type().is_symlink()
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     let base = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
         || ["COM", "LPT"].iter().any(|prefix| base.strip_prefix(*prefix)
@@ -120,7 +120,7 @@ fn prepare(state: &WorkspaceState, request: RenameSource) -> Result<RenamePrevie
 }
 
 #[cfg(windows)]
-fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -134,7 +134,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn rename_no_replace(_from: &Path, _to: &Path) -> Result<(), String> {
+pub(crate) fn rename_no_replace(_from: &Path, _to: &Path) -> Result<(), String> {
     Err("当前仅支持 Windows 原生文件重命名。".into())
 }
 

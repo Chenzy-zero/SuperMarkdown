@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{OpenedFile, WorkspaceState};
 
 pub(crate) const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const SEGMENT_ESCAPES: &AsciiSet = &CONTROLS
+pub(crate) const SEGMENT_ESCAPES: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'#')
     .add(b'%')
@@ -362,7 +362,7 @@ fn audit_redirected(info: &fs::Metadata) -> bool {
     info.file_type().is_symlink()
 }
 
-fn managed_filename(name: &str) -> Option<&str> {
+pub(crate) fn managed_filename(name: &str) -> Option<&str> {
     let (uuid, ext) = name.rsplit_once('.')?;
     if uuid.len() != 36 || !matches!(ext, "png" | "jpg" | "gif" | "webp")
         || Uuid::parse_str(uuid).ok()?.to_string() != uuid {

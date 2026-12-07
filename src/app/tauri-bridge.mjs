@@ -35,6 +35,8 @@ if (!window.workspaceFiles && typeof invoke === "function") {
     importImageBytes: request => call("import_image_bytes", { request }),
     readImageAsset: request => call("read_image_asset", { request }),
     auditImageAssets: request => call("audit_image_assets", { request }),
+    previewAssetMigration: request => call("preview_asset_migration", { request }),
+    copyAssetMigration: request => call("copy_asset_migration", { request }),
     importDroppedImages: request => call("import_dropped_images", { request }),
     discardDroppedImages: tokens => call("discard_dropped_images", { tokens }),
     // Native OS drag-and-drop is queued by the Rust window event handler.
