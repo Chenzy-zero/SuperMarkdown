@@ -333,7 +333,7 @@ async function drainOpenFiles() {
   if (!incomingReady || incomingBusy) return;
   // Native opens may contain old file metadata. Leave the native queue intact
   // until the rename dialog closes and its new document identity is applied.
-  if (document.getElementById?.('rename-file-dialog')?.open) return;
+  if (document.getElementById?.('rename-file-dialog')?.open || document.getElementById?.('asset-migration-dialog')?.open) return;
   if (document.querySelector('dialog[open]')) {
     incomingBusy = true;
     incomingScheduled = false;
@@ -1493,12 +1493,46 @@ const assetMigration = bindAssetMigration({
   report: $('asset-migration-report'), cancel: $('asset-migration-cancel'),
   preview: request => window.workspaceFiles.previewAssetMigration(request).then(unwrap),
   copy: request => window.workspaceFiles.copyAssetMigration(request).then(unwrap),
+  rename: request => window.workspaceFiles.renameAssetMigration(request).then(unwrap),
+  beforeConfirm: async request => {
+    const validate = () => {
+      capture(); secondary?.capture();
+      const item = documents.find(entry => entry.file?.key === request.documentKey);
+      if (!canRenameFiles() || !item || isDirty(item) || item.missing || item.externalChanged
+        || item.file.revision !== request.revision) throw new Error('文档状态已变化，请取消并重新预览。');
+    };
+    validate();
+    if (request.rename) { await flushRecovery(); validate(); }
+  },
   onSuccess: async target => {
-    $('status').textContent = '已创建迁移副本 · ' + target;
+    if (typeof target === 'string') {
+      if (rootFolder) await refreshFolder();
+      $('status').textContent = '已创建迁移副本 · ' + target;
+      return;
+    }
+    if (!target.renamed) {
+      if (rootFolder) await refreshFolder();
+      $('status').textContent = target.warning || '已创建副本，原文档不变。';
+      return;
+    }
+    const item = documents.find(entry => entry.file?.key === target.oldKey);
+    if (item) {
+      applyRenamedIdentity(item, target, secondary);
+      item.file = { ...item.file, content: target.content };
+      item.savedText = target.content;
+      // Old undo snapshots refer to the old asset namespace. Starting a
+      // new history is explicitly disclosed in the confirmation preview.
+      item.history = new DocumentHistory(target.content);
+      item.externalChanged = false; item.missing = false; item.saveError = '';
+      if (item === doc()) render({ focus: false });
+      secondary?.refresh({ force: true });
+      updateUI();
+    }
     if (rootFolder) await refreshFolder();
+    $('status').textContent = '已重命名 · ' + target.path + ' · 原文备份：' + target.backupPath;
   },
 });
-function migrateCurrentAssets() {
+function migrateCurrentAssets(rename = false) {
   const item = focusedDoc();
   if (!item?.file || item.kind !== 'markdown' || !canRenameFiles() || document.querySelector('dialog[open]')) {
     showError(new Error('请先保存或打开 Markdown，并完成当前文件操作。')); return;
@@ -1507,8 +1541,9 @@ function migrateCurrentAssets() {
   if (isDirty(item) || item.externalChanged || item.missing) {
     showError(new Error('请先保存或重新载入 Markdown，再迁移图片。')); return;
   }
-  const name = item.name.replace(/(\.[^.]+)$/, ' - 副本$1');
-  assetMigration.open({ documentKey: item.file.key, revision: item.file.revision,
+  const name = item.name.replace(/(\.[^.]+)$/, rename ? ' - 新名称$1' : ' - 副本$1');
+  $('asset-migration-title').textContent = rename ? '重命名并迁移图片' : '迁移图片并另存副本';
+  assetMigration.open({ documentKey: item.file.key, revision: item.file.revision, rename,
     openKeys: documents.flatMap(entry => entry.file?.key ? [entry.file.key] : []) }, name);
 }
 
@@ -1522,7 +1557,7 @@ workbench = bindWorkbench({ preferences: startup.preferences, setMode, setLayout
   getDocument: focusedDoc, getMode: () => activePane === 'right' ? secondary?.mode : mode,
   compareFiles: () => comparison.open(), canCompare: () => !$('compare-files').disabled,
   getLayout: () => layout, closeCurrent: () => focusedDoc() && closeDocuments([focusedDoc().key]),
-  exportHtml: exportCurrentHtml, inspectAssets: inspectCurrentAssets, migrateAssets: migrateCurrentAssets,
+  exportHtml: exportCurrentHtml, inspectAssets: inspectCurrentAssets, migrateAssets: () => migrateCurrentAssets(false), renameAssets: () => migrateCurrentAssets(true),
   findCurrent: () => findPanel?.open(), replaceCurrent: () => findPanel?.openReplace(), onError: showError });
 
 findPanel = bindFindPanel({
