@@ -20,8 +20,9 @@ export function collectWorkspaceReferences(documents, renderMarkdown, dom = docu
         seen.add(key); count++;
         references.push({kind,path});
       }
-      if (references.length) groups.push({id:doc.id,revision:doc.revision,references});
-    } catch { parseFailures++; }
+      // Verify revisions even for documents with no parsed references.
+      groups.push({id:doc.id,revision:doc.revision,references});
+    } catch { parseFailures++; groups.push({id:doc.id,revision:doc.revision,references:[]}); }
   }
   return {groups,truncated,parseFailures,count};
 }

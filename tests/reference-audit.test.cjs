@@ -1,6 +1,9 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {JSDOM}=require('jsdom');
+const path=require('node:path');
+require(path.join(path.dirname(require.resolve('vditor')), 'js/lute/lute.min.js'));
+const lute=global.Lute.New();
 test('extracts distinct local and external links from inert parsed output',async()=>{
   const {collectWorkspaceReferences}=await import('../src/app/reference-audit.mjs');
   const dom=new JSDOM('').window.document;
@@ -24,4 +27,14 @@ test('reverse references filter target without confusing other missing links',as
   const report=formatWorkspaceReferences({documents:[{}],skipped:0,truncated:false},{parseFailures:0,truncated:false},
     {references:[{source:'a.md',targetId:'Docs/B.md',path:'Docs/B.md',kind:'link',status:'exists'},{source:'c.md',targetId:'other.png',path:'other.png',kind:'image',status:'missing'}],staleDocuments:0},'docs/b.md');
   assert.match(report,/a\.md → Docs\/B\.md/);assert.doesNotMatch(report,/c\.md → other/);
+});
+
+test('actual Lute recognizes inline and reference links but not fenced examples',async()=>{
+  const {collectWorkspaceReferences}=await import('../src/app/reference-audit.mjs');
+  const dom=new JSDOM('').window.document;
+  const content=['正文 [链接](docs/b.md#section)','', '![图片][p]','','[p]: a.assets/i.png','', '\x60\x60\x60md','[not](fake.md)','\x60\x60\x60'].join('\n');
+  const parsed=collectWorkspaceReferences([{id:'a.md',revision:'r',content},{id:'empty.md',revision:'s',content:'plain text'}],s=>lute.Md2HTML(s),dom);
+  assert.deepEqual(parsed.groups[0].references,[{kind:'link',path:'docs/b.md#section'},{kind:'image',path:'a.assets/i.png'}]);
+  assert.deepEqual(parsed.groups[1],{id:'empty.md',revision:'s',references:[]});
+  assert.equal(dom.querySelectorAll('img,a').length,0);
 });

@@ -1,10 +1,11 @@
-//! Bounded, read-only workspace reference inventory. Never follows links,
- //! reads reference targets, fetches network resources, or claims orphan status.
+//! Bounded, read-only workspace reference inventory. Never intentionally
+//! follows reparse points, reads reference targets, fetches network resources,
+//! or claims orphan status. External filesystem races remain possible.
 use std::{fs, io::Read, path::{Path, PathBuf}};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use crate::{WorkspaceState, resolve_path, decode_text, revision_of};
-use crate::file_rename::{redirected, source_path, valid_name};
+use crate::file_rename::{redirected, valid_name};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_DOCS: usize = 128;
@@ -173,6 +174,25 @@ fn target_status(root: &Path, id: &str) -> &'static str {
     }
     "exists"
 }
+fn checked_source(root: &Path, id: &str) -> Result<PathBuf, String> {
+    // Check each path component before advancing, instead of resolving the
+    // complete path through a possibly redirected parent.
+    if id.is_empty() || id.len() > MAX_PATH || !markdown(Path::new(id))
+        || id.split('/').any(|s| internal(s) || !valid_name(s)) {
+        return Err("源文档路径无效。".into());
+    }
+    let mut path = root.to_path_buf();
+    let mut segments = id.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        path.push(segment);
+        let info = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if redirected(&info) || (if segments.peek().is_some() { !info.is_dir() } else { !info.is_file() })
+            || dunce::canonicalize(&path).ok().as_ref() != Some(&path) {
+            return Err("源文档路径不安全或发生变化。".into());
+        }
+    }
+    Ok(path)
+}
 fn check(state: &WorkspaceState, request: CheckRequest) -> Result<CheckResult, String> {
     let _lock = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
     if request.groups.len() > MAX_DOCS || request.groups.iter().map(|g|g.references.len()).sum::<usize>() > MAX_REFS {
@@ -185,7 +205,7 @@ fn check(state: &WorkspaceState, request: CheckRequest) -> Result<CheckResult, S
         if group.id.len() > MAX_PATH || group.id.split('/').any(internal) || !markdown(Path::new(&group.id)) {
             return Err("源文档路径无效。".into());
         }
-        let current = source_path(state, &request.root, &group.id)
+        let current = checked_source(&root, &group.id)
             .and_then(|p| read_document(&p, MAX_DOC.min(remaining)));
         match current {
             Ok(data) if revision_of(&data) == group.revision => { remaining -= data.len() as u64; }
@@ -249,6 +269,8 @@ mod tests {
         }]};
         let checked=check(&state,request()).unwrap();
         assert_eq!(checked.references.iter().map(|r|r.status).collect::<Vec<_>>(),vec!["exists","missing","outside"]);
+        assert!(checked_source(&root,"../outside.md").is_err());
+        assert!(checked_source(&root,".sm-recycle/secret.md").is_err());
         fs::write(root.join("docs/a.md"),"changed").unwrap();
         assert_eq!(check(&state,request()).unwrap().stale_documents,1);
         assert!(state.opened_files.lock().unwrap().is_empty());
