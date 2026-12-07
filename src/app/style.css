@@ -380,3 +380,6 @@ main { border-radius:12px 12px 0 0; }
 .replace-row input { flex:1 1 180px; min-width:100px; max-width:390px; padding:7px 9px; font:inherit; font-size:13px; color:var(--text,#24332d); border:1px solid var(--border,#dce4d8); border-radius:6px; background:var(--surface-2,#fff); }
 .replace-row button { font-size:13px; min-height:30px; }
 #replace-note { color:var(--muted,#758076); flex:1 1 300px; line-height:1.5; overflow-wrap:anywhere; }
+
+#asset-audit-dialog { width:min(720px, 90vw); }
+#asset-audit-report { max-height:55vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; padding:12px; border:1px solid var(--border); border-radius:6px; }

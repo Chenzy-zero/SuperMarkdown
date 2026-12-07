@@ -1126,7 +1126,7 @@ fn main() {
             list, read, create_markdown, entry_action, file_action, describe_link,
             activate_link, write_recovery, read_recovery, approve_close,
             image_assets::import_image_bytes, image_assets::choose_image_and_import,
-            image_assets::read_image_asset,
+            image_assets::read_image_asset, image_assets::audit_image_assets,
             import_dropped_images, discard_dropped_images
         ])
         .setup(|app| {

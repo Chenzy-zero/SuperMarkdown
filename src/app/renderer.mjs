@@ -1,5 +1,6 @@
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
+import { collectImageReferences, formatAssetAudit } from './asset-audit.mjs';
 import { bindEncodingMenu } from './encoding-menu.mjs';
 import { bindComparison } from './comparison.mjs';
 import { bindFindPanel } from './find-panel.mjs';
@@ -1461,6 +1462,31 @@ async function exportCurrentHtml() {
   finally { htmlExportBusy = false; }
 }
 
+let auditSequence = 0;
+$('asset-audit-close').onclick = () => $('asset-audit-dialog').close();
+async function inspectCurrentAssets() {
+  const item = focusedDoc(), dialog = $('asset-audit-dialog');
+  if (!item?.file || item.kind !== 'markdown' || !canRenameFiles() || document.querySelector('dialog[open]')) {
+    showError(new Error('请先保存或打开 Markdown，并完成当前文件操作。')); return;
+  }
+  capture(); secondary?.capture();
+  if (isDirty(item) || item.externalChanged || item.missing) {
+    showError(new Error('请先保存或重新载入 Markdown，再检查磁盘图片资源。')); return;
+  }
+  const sequence = ++auditSequence;
+  const key = item.file.key, revision = item.file.revision, markdown = item.savedText;
+  $('asset-audit-document').textContent = item.name;
+  $('asset-audit-report').textContent = '正在检查本地资源…';
+  dialog.showModal();
+  try {
+    const refs = collectImageReferences(markdown, text => engine.vditor.lute.Md2HTML(text));
+    const report = unwrap(await window.workspaceFiles.auditImageAssets({ documentKey: key, revision, paths: refs.paths }));
+    if (dialog.open && sequence === auditSequence) $('asset-audit-report').textContent = formatAssetAudit(report, refs.truncated);
+  } catch (failure) {
+    if (dialog.open && sequence === auditSequence) $('asset-audit-report').textContent = failure.message || String(failure);
+  }
+}
+
 const captureBoth = () => { capture(); secondary?.capture(); };
 encodingMenu = bindEncodingMenu({ current: focusedDoc, capture: captureBoth, isDirty,
   convert: (item, format) => saveDocument(item, false, format),
@@ -1471,7 +1497,7 @@ workbench = bindWorkbench({ preferences: startup.preferences, setMode, setLayout
   getDocument: focusedDoc, getMode: () => activePane === 'right' ? secondary?.mode : mode,
   compareFiles: () => comparison.open(), canCompare: () => !$('compare-files').disabled,
   getLayout: () => layout, closeCurrent: () => focusedDoc() && closeDocuments([focusedDoc().key]),
-  exportHtml: exportCurrentHtml,
+  exportHtml: exportCurrentHtml, inspectAssets: inspectCurrentAssets,
   findCurrent: () => findPanel?.open(), replaceCurrent: () => findPanel?.openReplace(), onError: showError });
 
 findPanel = bindFindPanel({
