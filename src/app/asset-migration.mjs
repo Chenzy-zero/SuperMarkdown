@@ -21,7 +21,10 @@ export function bindAssetMigration({ dialog, form, input, report, cancel, previe
         submit.textContent = '确认创建副本';
       } else {
         const target = await copy({ ...request, planId: plan.planId });
-        dialog.close(); await onSuccess(target);
+        dialog.close();
+        // The native copy is already committed. A UI refresh failure must
+        // not reopen the confirmation or imply the file was not created.
+        await onSuccess(target);
       }
     } catch (error) { resetPlan(); report.textContent = error.message || String(error); }
     finally { busy = false; input.disabled = submit.disabled = cancel.disabled = false; }
