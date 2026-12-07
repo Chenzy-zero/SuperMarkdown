@@ -1408,6 +1408,8 @@ async function openRecycle(source) {
 recycleConfirm.onclick = async () => {
   const session = recycleSession;
   if (!session || recycleBusy || recycleConfirm.disabled || !recycleDialog.open) return;
+  const token = recycleSelect.value;
+  if (!session.id && !token) return;
   recycleBusy = true; recycleConfirm.disabled = true; recycleSelect.disabled = true; $('recycle-cancel').disabled = true;
   try {
     if (!canRenameFiles()) throw new Error('文件状态已变化。');
@@ -1417,16 +1419,18 @@ recycleConfirm.onclick = async () => {
     if (session.id && openKeys.includes(session.preview.key)) throw new Error('请先关闭该文件的标签页。');
     const record = session.id
       ? unwrap(await window.workspaceFiles.recycleDocument({root:session.root,id:session.id,revision:session.preview.revision,openKeys}))
-      : unwrap(await window.workspaceFiles.restoreRecycledDocument({root:session.root,token:recycleSelect.value,openKeys}));
-    if (rootFolder?.path === session.root) await refreshFolder();
-    recycleDialog.close();
+      : unwrap(await window.workspaceFiles.restoreRecycledDocument({root:session.root,token,openKeys}));
+    // The native operation has committed; never offer a second confirmation
+    // for the same record even if the directory refresh fails.
+    try { if (rootFolder?.path === session.root) await refreshFolder(); }
+    finally { recycleDialog.close(); }
     $('status').textContent = (session.id ? '已移入回收站 · ' : '已恢复 · ') + record.id;
   } catch (error) {
     if (recycleDialog.open) $('recycle-error').textContent = error.message;
     else showError(error);
   } finally {
     recycleBusy = false; recycleSelect.disabled = false; $('recycle-cancel').disabled = false;
-    recycleConfirm.disabled = !recycleDialog.open;
+    recycleConfirm.disabled = !recycleDialog.open || (session.id ? !session.preview : !recycleSelect.value);
   }
 };
 const fileRename = bindFileRename({
