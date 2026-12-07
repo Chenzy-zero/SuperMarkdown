@@ -1338,8 +1338,9 @@ const fileRename = bindFileRename({
   canStart: () => recoveryReady && !recoveryFailure && !closingTabs && !incomingBusy
     && !documents.some(item => item.saving) && !document.querySelector('dialog[open]'),
   onSuccess: async (id, scope) => {
-    if (rootFolder?.path === scope) { await refreshFolder(); await revealTreeEntry(id); }
     $('status').textContent = '已重命名 · ' + id;
+    try { if (rootFolder?.path === scope) { await refreshFolder(); await revealTreeEntry(id); } }
+    catch (failure) { $('status').textContent = '文件已重命名，但目录刷新失败：' + failure.message; }
   },
 });
 $('new-file-cancel').onclick = () => $('new-file-dialog').close();

@@ -4,7 +4,7 @@ export function bindFileRename({ dialog, form, input, error, cancel, prepare, re
   const submit = form.querySelector('[type="submit"]');
   let session = null, busy = false;
   const enable = value => { input.disabled = !value; submit.disabled = !value; };
-  dialog.addEventListener('close', () => { session = null; });
+  dialog.addEventListener('close', () => { if (!dialog.open) session = null; });
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   cancel.onclick = () => { if (!busy) dialog.close(); };
   form.onsubmit = async event => {

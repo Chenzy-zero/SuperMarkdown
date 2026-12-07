@@ -123,6 +123,7 @@ fn rename_no_replace(_from: &Path, _to: &Path) -> Result<(), String> {
 }
 
 fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<String, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
     if !valid_name(&request.name) { return Err("文件名无效或属于保留名称。".into()); }
     let source = source_path(state, &request.root, &request.id)?;
     let target = source.with_file_name(&request.name);

@@ -30,6 +30,9 @@ const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 #[derive(Default)]
 struct WorkspaceState {
     opened_files: Mutex<HashMap<String, OpenedFile>>,
+    // Serialize identity registration and file rename so an in-flight read
+    // cannot register the old path after it has moved.
+    file_identity: Mutex<()>,
     known_roots: Mutex<HashSet<PathBuf>>,
     active_root: Mutex<Option<PathBuf>>,
     pending_files: Mutex<Vec<PendingPath>>,
@@ -553,6 +556,7 @@ fn read_absolute(
     root_override: Option<&Path>,
     requested_encoding: Option<&str>,
 ) -> Result<FileInfo, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     let full_path = dunce::canonicalize(file_path).map_err(|error| error.to_string())?;
     let metadata = fs::metadata(&full_path).map_err(|error| error.to_string())?;
     if !metadata.is_file() { return Err("请选择一个文本文件。".to_string()); }
