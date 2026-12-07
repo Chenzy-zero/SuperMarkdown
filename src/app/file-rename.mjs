@@ -28,10 +28,12 @@ export function applyRenamedIdentity(item, result, secondary) {
     if (secondary.key === old) secondary.key = result.key;
   }
 }
-export function bindFileRename({ dialog, form, input, error, cancel, prepare, rename, canStart, beforeRename = async () => ({}), onSuccess }) {
+export function bindFileRename({ dialog, form, input, error, cancel, prepare, rename, canStart, beforeRename = async () => ({}), previewAssets, renameAssets, onSuccess }) {
   const submit = form.querySelector('[type="submit"]');
   let session = null, busy = false;
   const enable = value => { input.disabled = !value; submit.disabled = !value; };
+  const resetPlan = () => { if (session) session.plan = null; submit.textContent = session?.preview?.requiresAssets ? '预览图片迁移' : '确认重命名'; };
+  input.oninput = () => { resetPlan(); error.textContent = ''; };
   dialog.addEventListener('close', () => { if (!dialog.open) session = null; });
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   cancel.onclick = () => { if (!busy) dialog.close(); };
@@ -43,12 +45,24 @@ export function bindFileRename({ dialog, form, input, error, cancel, prepare, re
     busy = true; enable(false); cancel.disabled = true; error.textContent = '';
     try {
       const extra = await beforeRename(active.preview);
-      const result = await rename({ ...active.source, name, revision: active.revision, ...extra });
+      const request = { ...active.source, name, revision: active.revision, ...extra };
+      let result;
+      if (active.preview.requiresAssets) {
+        if (!previewAssets || !renameAssets) throw new Error('当前宿主不支持图片迁移。');
+        const assetRequest = { ...request, documentKey: active.preview.key, registered: active.preview.registered, rename: true };
+        if (!active.plan || active.plan.name !== name) {
+          active.plan = await previewAssets(assetRequest);
+          error.textContent = '新资源目录：' + active.plan.folder + '；图片 ' + active.plan.images + ' 张；引用 ' + active.plan.references + ' 处。旧文档备份，旧图片保留；打开文档的撤销历史重新开始。其他文档链接不会自动修复。';
+          submit.textContent = '确认重命名并备份';
+          return;
+        }
+        result = await renameAssets({ ...assetRequest, planId: active.plan.planId });
+      } else result = await rename(request);
       // The native rename is committed; never offer retry if UI refresh fails.
       try { await onSuccess(result, active.source.root); }
       finally { dialog.close(); }
     } catch (failure) {
-      error.textContent = failure.message || String(failure);
+      resetPlan(); error.textContent = failure.message || String(failure);
     } finally {
       busy = false; cancel.disabled = false;
       enable(dialog.open && session === active);
@@ -64,6 +78,8 @@ export function bindFileRename({ dialog, form, input, error, cancel, prepare, re
         const result = await prepare(active.source);
         if (!dialog.open || session !== active) return;
         active.preview = result; active.revision = result.revision; input.value = result.name;
+        resetPlan();
+        if (result.requiresAssets) error.textContent = '检测到图片资源或相关引用，必须先预览迁移方案。';
         enable(true); input.focus(); input.select();
       } catch (failure) {
         if (dialog.open && session === active) error.textContent = failure.message || String(failure);

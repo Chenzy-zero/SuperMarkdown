@@ -23,7 +23,7 @@ pub(crate) struct RenameRequest {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RenamePreview { name: String, revision: String, key: String, registered: bool }
+pub(crate) struct RenamePreview { name: String, revision: String, key: String, registered: bool, requires_assets: bool }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,18 +56,22 @@ fn markdown(path: &Path) -> bool {
         .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md"|"markdown"|"mdown"|"mkd")).unwrap_or(false)
 }
 
-fn reject_asset_folder(path: &Path) -> Result<(), String> {
-    if !markdown(path) { return Ok(()); }
+fn asset_folder_exists(path: &Path) -> Result<bool, String> {
+    if !markdown(path) { return Ok(false); }
     let stem = path.file_stem().and_then(|name| name.to_str()).ok_or("文档名称无效。")?;
     let assets = path.with_file_name(format!("{stem}.assets"));
     match fs::symlink_metadata(assets) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.to_string()),
-        Ok(_) => Err("该名称关联图片资源目录。请等待图片资源迁移功能，当前不会移动或修改资源。".into()),
+        Ok(_) => Ok(true),
     }
 }
+fn reject_asset_folder(path: &Path) -> Result<(), String> {
+    if asset_folder_exists(path)? { return Err("目标名称关联已有图片资源目录，不会覆盖。".into()); }
+    Ok(())
+}
 
-fn source_path(state: &WorkspaceState, root: &str, id: &str) -> Result<PathBuf, String> {
+pub(crate) fn source_path(state: &WorkspaceState, root: &str, id: &str) -> Result<PathBuf, String> {
     if id.is_empty() || id.contains('\\') || id.split('/').any(|segment| !valid_name(segment))
         || Path::new(id).components().any(|part| !matches!(part, Component::Normal(_))) {
         return Err("文件路径无效，或位于受保护的资源目录内。".into());
@@ -88,25 +92,21 @@ fn preview(path: &Path) -> Result<RenamePreview, String> {
     if !info.is_file() || redirected(&info) || info.permissions().readonly() || info.len() > MAX_FILE_BYTES {
         return Err("仅支持可写且不超过 20 MiB 的普通文本文件。".into());
     }
-    reject_asset_folder(path)?;
+    let has_assets = asset_folder_exists(path)?;
     let mut bytes = Vec::new();
     fs::File::open(path).map_err(|e| e.to_string())?.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_FILE_BYTES { return Err("文件超过大小限制。".into()); }
     let (content, _, _) = decode_text(&bytes)?;
-    // Conservative: never rename a Markdown file containing a managed asset
-    // reference, even if the resource folder is currently absent.
-    if markdown(path) {
-        let decoded = percent_encoding::percent_decode_str(&content).decode_utf8_lossy();
-        if content.to_ascii_lowercase().contains(".assets") || decoded.to_ascii_lowercase().contains(".assets") {
-            return Err("文档可能包含托管图片引用，暂不支持重命名。".into());
-        }
-    }
+    // Structured routing only; ordinary execution still refuses assets.
+    let decoded = percent_encoding::percent_decode_str(&content).decode_utf8_lossy();
+    let requires_assets = has_assets || (markdown(path) &&
+        (content.to_ascii_lowercase().contains(".assets") || decoded.to_ascii_lowercase().contains(".assets")));
     Ok(RenamePreview {
         name: path.file_name().and_then(|name| name.to_str()).ok_or("文件名称无效。")?.into(),
         revision: revision_of(&bytes),
         key: path_key(path),
-        registered: false,
+        registered: false, requires_assets,
     })
 }
 
@@ -164,7 +164,9 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResul
         Ok(_) => return Err("目标文件已存在，不会覆盖。".into()),
     }
     reject_asset_folder(&target)?;
-    if preview(&source)?.revision != request.revision {
+    let current = preview(&source)?;
+    if current.requires_assets { return Err("该文档需要图片迁移预览及确认，不能直接重命名。".into()); }
+    if current.revision != request.revision {
         return Err("原文件已被外部修改，请取消并重新打开重命名对话框。".into());
     }
     // Recheck the original path after reading its content; OS no-replace
@@ -240,10 +242,13 @@ mod tests {
         fs::write(root.join("a.md"), "外部修改").unwrap();
         assert!(execute(&state, request(&root, "a.md", "c.md", &initial.revision)).is_err());
         fs::create_dir(root.join("a.assets")).unwrap();
-        assert!(prepare(&state, source(&root, "a.md")).is_err());
+        assert!(prepare(&state, source(&root, "a.md")).unwrap().requires_assets);
+        assert!(execute(&state, request(&root, "a.md", "z.md", &initial.revision)).is_err());
         fs::remove_dir(root.join("a.assets")).unwrap();
         fs::write(root.join("a.md"), "![x](a%2Eassets/p.png)").unwrap();
-        assert!(prepare(&state, source(&root, "a.md")).is_err());
+        let asset_preview = prepare(&state, source(&root, "a.md")).unwrap();
+        assert!(asset_preview.requires_assets);
+        assert!(execute(&state, request(&root, "a.md", "z.md", &asset_preview.revision)).is_err());
         fs::write(root.join("a.md"), "安全文本").unwrap();
         let current = prepare(&state, source(&root, "a.md")).unwrap();
         let mut reserved = request(&root, "a.md", "reserved.md", &current.revision);

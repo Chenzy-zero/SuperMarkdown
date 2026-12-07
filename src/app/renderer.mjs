@@ -1364,6 +1364,8 @@ const fileRename = bindFileRename({
     return preview;
   },
   rename: request => window.workspaceFiles.renameFile(request).then(unwrap),
+  previewAssets: request => window.workspaceFiles.previewAssetMigration(request).then(unwrap),
+  renameAssets: request => window.workspaceFiles.renameAssetMigration(request).then(unwrap),
   canStart: () => canRenameFiles() && !document.querySelector('dialog[open]'),
   beforeRename: async preview => {
     if (!canRenameFiles()) throw new Error('请先完成当前文件操作。');
@@ -1377,6 +1379,7 @@ const fileRename = bindFileRename({
       openKeys: documents.flatMap(entry => entry.file?.key ? [entry.file.key] : []) };
   },
   onSuccess: async (result, scope) => {
+    if ('renamed' in result) { await applyAssetMigrationOutcome(result); return; }
     const item = documents.find(entry => entry.file?.key === result.oldKey);
     applyRenamedIdentity(item, result, secondary);
     secondary?.refresh();
@@ -1504,7 +1507,9 @@ const assetMigration = bindAssetMigration({
     validate();
     if (request.rename) { await flushRecovery(); validate(); }
   },
-  onSuccess: async target => {
+  onSuccess: applyAssetMigrationOutcome,
+});
+async function applyAssetMigrationOutcome(target) {
     if (typeof target === 'string') {
       if (rootFolder) await refreshFolder();
       $('status').textContent = '已创建迁移副本 · ' + target;
@@ -1534,9 +1539,8 @@ const assetMigration = bindAssetMigration({
     // Keep a copyable record even if a later editor-state refresh updates
     // the transient status bar. The actual backup also remains on disk.
     $('status').title = message;
-  },
-});
-function migrateCurrentAssets(rename = false) {
+}
+function migrateCurrentAssets() {
   const item = focusedDoc();
   if (!item?.file || item.kind !== 'markdown' || !canRenameFiles() || document.querySelector('dialog[open]')) {
     showError(new Error('请先保存或打开 Markdown，并完成当前文件操作。')); return;
@@ -1545,9 +1549,8 @@ function migrateCurrentAssets(rename = false) {
   if (isDirty(item) || item.externalChanged || item.missing) {
     showError(new Error('请先保存或重新载入 Markdown，再迁移图片。')); return;
   }
-  const name = item.name.replace(/(\.[^.]+)$/, rename ? ' - 新名称$1' : ' - 副本$1');
-  $('asset-migration-title').textContent = rename ? '重命名并迁移图片' : '迁移图片并另存副本';
-  assetMigration.open({ documentKey: item.file.key, revision: item.file.revision, rename,
+  const name = item.name.replace(/(\.[^.]+)$/, ' - 副本$1');
+  assetMigration.open({ documentKey: item.file.key, revision: item.file.revision, rename: false,
     openKeys: documents.flatMap(entry => entry.file?.key ? [entry.file.key] : []) }, name);
 }
 
@@ -1561,7 +1564,7 @@ workbench = bindWorkbench({ preferences: startup.preferences, setMode, setLayout
   getDocument: focusedDoc, getMode: () => activePane === 'right' ? secondary?.mode : mode,
   compareFiles: () => comparison.open(), canCompare: () => !$('compare-files').disabled,
   getLayout: () => layout, closeCurrent: () => focusedDoc() && closeDocuments([focusedDoc().key]),
-  exportHtml: exportCurrentHtml, inspectAssets: inspectCurrentAssets, migrateAssets: () => migrateCurrentAssets(false), renameAssets: () => migrateCurrentAssets(true),
+  exportHtml: exportCurrentHtml, inspectAssets: inspectCurrentAssets, migrateAssets: migrateCurrentAssets, renameCurrent: () => { const item = focusedDoc(); if (item?.file) return fileRename.open({ id: item.file.id, root: item.file.root }).catch(showError); },
   findCurrent: () => findPanel?.open(), replaceCurrent: () => findPanel?.openReplace(), onError: showError });
 
 findPanel = bindFindPanel({

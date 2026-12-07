@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-async function fixture(prepare, rename) {
+async function fixture(prepare, rename, assets = {}) {
   const { bindFileRename } = await import('../src/app/file-rename.mjs');
   const handlers = {};
   const dialog = { open: false, addEventListener: (name, cb) => { handlers[name] = cb; },
@@ -9,7 +9,7 @@ async function fixture(prepare, rename) {
   const submit = {}, input = { focus() {}, select() {} }, error = {}, cancel = {};
   const form = { querySelector: () => submit }, successes = [];
   const api = bindFileRename({ dialog, form, input, error, cancel, prepare, rename,
-    canStart: () => !dialog.open, onSuccess: async (...args) => { successes.push(args); } });
+    ...assets, canStart: () => !dialog.open, onSuccess: async (...args) => { successes.push(args); } });
   return { api, dialog, form, submit, input, error, cancel, successes, handlers };
 }
 const root = { id: 'folder/a.md', root: 'C:/test' };
@@ -79,4 +79,32 @@ test('renaming an open document preserves history, baseline and right pane state
   assert.equal(secondary.states.get('b'), view);
   assert.equal(secondary.states.has('a'), false);
   assert.equal(secondary.states.has('other'), true);
+});
+
+test('asset-aware rename previews first and never uses ordinary rename', async () => {
+  const plans = [], commits = [];
+  const f = await fixture(async () => ({ name: 'a.md', revision: 'rev', key: 'a', registered: false, requiresAssets: true }),
+    async () => assert.fail('ordinary rename must not run'), {
+      previewAssets: async req => { plans.push(req); return {name:req.name,folder:'b.assets',images:1,references:2,planId:'p'}; },
+      renameAssets: async req => { commits.push(req); return {renamed:true}; },
+    });
+  await f.api.open(root);
+  f.input.value = 'b.md';
+  await f.form.onsubmit(event);
+  assert.equal(plans.length,1); assert.equal(commits.length,0);
+  assert.equal(plans[0].documentKey,'a'); assert.equal(plans[0].registered,false);
+  f.input.value = 'c.md'; f.input.oninput();
+  await f.form.onsubmit(event);
+  assert.equal(plans.length,2); assert.equal(commits.length,0);
+  await f.form.onsubmit(event);
+  assert.equal(commits.length,1);
+  assert.equal(commits[0].planId,'p');
+  assert.equal(commits[0].name,'c.md');
+  assert.equal(f.dialog.open,false);
+});
+test('asset preflight failure never falls back to ordinary rename', async () => {
+  const f = await fixture(async () => ({ name:'a.md',revision:'r',key:'a',requiresAssets:true }),
+    async () => assert.fail('unsafe fallback'), { previewAssets: async () => {throw new Error('missing asset');}, renameAssets: async () => assert.fail('unconfirmed') });
+  await f.api.open(root); f.input.value = 'b.md'; await f.form.onsubmit(event);
+  assert.equal(f.error.textContent,'missing asset'); assert.equal(f.dialog.open,true);
 });
