@@ -7,6 +7,12 @@ use crate::{WorkspaceState, resolve_path, path_key, path_string, revision_of, de
 use crate::file_rename::{source_path, move_directory, redirected, rename_no_replace, valid_name};
 
 const FOLDER: &str = ".sm-recycle";
+pub(crate) fn protected_path(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str().to_string_lossy().eq_ignore_ascii_case(FOLDER))
+}
+pub(crate) fn reject_protected(path: &Path) -> Result<(), String> {
+    if protected_path(path) { Err("工作区回收站内容只能通过恢复操作访问。".into()) } else { Ok(()) }
+}
 const MAX_RECORD: u64 = 64 * 1024;
 const MAX_LIST: usize = 512;
 
@@ -220,6 +226,8 @@ mod tests {
         }
         assert!(valid_id("中文/a.md"));
         assert!(!token_valid("../outside"));
+        assert!(protected_path(Path::new("root/.SM-RECYCLE/item/document")));
+        assert!(!protected_path(Path::new("root/.sm-recycle-notes/a.md")));
     }
     #[cfg(windows)]
     #[test]
@@ -240,6 +248,9 @@ mod tests {
         assert!(!root.join("a.md").exists());
         assert!(root.join("a.assets/image.png").exists());
         assert_eq!(list_records(&state,&path_string(&root)).unwrap().records.len(),1);
+        let stored = root.join(FOLDER).join(&record.token).join("document");
+        assert!(crate::read_absolute(&state,&stored,Some(&root),None).is_err());
+        assert!(crate::resolve_path(&state,&format!("{FOLDER}/{}/record.json",record.token),&path_string(&root)).is_err());
         let restore_req = || RestoreRequest{root:path_string(&root),token:record.token.clone(),open_keys:vec![]};
         fs::write(root.join("a.md"), b"collision").unwrap();
         assert!(restore(&state,restore_req()).is_err());

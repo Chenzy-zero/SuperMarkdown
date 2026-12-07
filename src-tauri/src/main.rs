@@ -490,6 +490,7 @@ fn add_known_root(state: &WorkspaceState, root: &Path) -> Result<(), String> {
 
 fn resolve_path(state: &WorkspaceState, id: &str, root: &str) -> Result<(PathBuf, PathBuf), String> {
     let root_path = dunce::canonicalize(root).map_err(|error| error.to_string())?;
+    recycle::reject_protected(&root_path)?;
     let known = state.known_roots.lock().map_err(|_| "目录状态不可用。".to_string())?;
     if !known.contains(&root_path) {
         return Err("请先打开这个文件夹。".to_string());
@@ -500,6 +501,7 @@ fn resolve_path(state: &WorkspaceState, id: &str, root: &str) -> Result<(PathBuf
         return Err("文件路径无效。".to_string());
     }
     let full_path = dunce::canonicalize(root_path.join(relative)).map_err(|error| error.to_string())?;
+    recycle::reject_protected(&full_path)?;
     if !full_path.starts_with(&root_path) {
         return Err("只能打开当前文件夹内的文件。".to_string());
     }
@@ -540,6 +542,7 @@ fn list_directory(root: &Path, directory: &Path) -> Result<Vec<DirectoryEntry>, 
 
 fn open_folder(state: &WorkspaceState, folder_path: &Path, activate: bool) -> Result<FolderInfo, String> {
     let root = dunce::canonicalize(folder_path).map_err(|error| error.to_string())?;
+    recycle::reject_protected(&root)?;
     if !root.is_dir() { return Err("请选择一个文件夹。".to_string()); }
     add_known_root(state, &root)?;
     if activate {
@@ -571,6 +574,7 @@ fn read_absolute_locked(
     requested_encoding: Option<&str>,
 ) -> Result<FileInfo, String> {
     let full_path = dunce::canonicalize(file_path).map_err(|error| error.to_string())?;
+    recycle::reject_protected(&full_path)?;
     let metadata = fs::metadata(&full_path).map_err(|error| error.to_string())?;
     if !metadata.is_file() { return Err("请选择一个文本文件。".to_string()); }
     if metadata.len() > MAX_FILE_BYTES { return Err("此原型暂支持打开 20 MB 以内的文本文件。".to_string()); }
@@ -912,6 +916,7 @@ async fn save_as(
     let target = selected.into_path().map_err(|error| error.to_string())?;
     let parent = dunce::canonicalize(target.parent().ok_or_else(|| "保存路径无效。".to_string())?).map_err(|error| error.to_string())?;
     let target = parent.join(target.file_name().ok_or_else(|| "保存路径无效。".to_string())?);
+    recycle::reject_protected(&target)?;
     let key = path_key(&target);
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     // Serialize the write and identity registration with rename while retaining

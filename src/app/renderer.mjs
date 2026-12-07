@@ -1416,8 +1416,8 @@ recycleConfirm.onclick = async () => {
     const record = session.id
       ? unwrap(await window.workspaceFiles.recycleDocument({root:session.root,id:session.id,revision:session.preview.revision,openKeys}))
       : unwrap(await window.workspaceFiles.restoreRecycledDocument({root:session.root,token:recycleSelect.value,openKeys}));
-    recycleDialog.close();
     if (rootFolder?.path === session.root) await refreshFolder();
+    recycleDialog.close();
     $('status').textContent = (session.id ? '已移入回收站 · ' : '已恢复 · ') + record.id;
   } catch (error) {
     if (recycleDialog.open) $('recycle-error').textContent = error.message;
