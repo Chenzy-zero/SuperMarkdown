@@ -25,7 +25,7 @@ pub(crate) struct RenameRequest {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RenamePreview { name: String, revision: String, key: String, registered: bool, requires_assets: bool, can_move: bool }
+pub(crate) struct RenamePreview { name: String, revision: String, key: String, registered: bool, requires_assets: bool, can_move: bool, requires_link_rewrite: bool }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,6 +140,7 @@ fn preview(path: &Path) -> Result<RenamePreview, String> {
         key: path_key(path),
         registered: false, requires_assets,
         can_move: !requires_assets && simple_move_content(path, &content),
+        requires_link_rewrite: markdown(path) && !requires_assets && !simple_move_content(path, &content),
     })
 }
 

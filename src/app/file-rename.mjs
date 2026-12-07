@@ -33,7 +33,8 @@ export function bindFileRename({ dialog, form, input, error, cancel, title, dest
   const submit = form.querySelector('[type="submit"]');
   let session = null, busy = false;
   const enable = value => { input.disabled = !value || Boolean(session?.move); submit.disabled = !value || Boolean(inspectImpact && (!session?.impactReady || (session?.requiresAck && !impactAck?.checked))); if (destination) destination.disabled = !value || !session?.move; };
-  const resetPlan = () => { if (session) session.plan = null; submit.textContent = session?.preview?.requiresAssets ? '预览图片迁移' : session?.move ? '确认移动' : '确认重命名'; };
+  const needsPlan = active => Boolean(active?.preview?.requiresAssets || (active?.move && active?.preview?.requiresLinkRewrite));
+  const resetPlan = () => { if (session) session.plan = null; submit.textContent = needsPlan(session) ? '预览迁移方案' : session?.move ? '确认移动' : '确认重命名'; };
   input.oninput = () => { resetPlan(); error.textContent = ''; };
   if (impactAck) impactAck.onchange = () => { if (session?.impactReady && !busy) enable(true); };
   if (destination) destination.oninput = input.oninput;
@@ -50,14 +51,14 @@ export function bindFileRename({ dialog, form, input, error, cancel, title, dest
       const extra = await beforeRename(active.preview);
       const request = { ...active.source, name, revision: active.revision, ...extra };
       if (active.move) request.targetDirectory = destination.value === '.' ? '' : destination.value;
-      if (active.move && !active.preview.canMove && !active.preview.requiresAssets) throw new Error('此文档暂不支持跨目录移动。');
+      if (active.move && !active.preview.canMove && !needsPlan(active)) throw new Error('此文档暂不支持跨目录移动。');
       let result;
-      if (active.preview.requiresAssets) {
-        if (!previewAssets || !renameAssets) throw new Error('当前宿主不支持图片迁移。');
+      if (needsPlan(active)) {
+        if (!previewAssets || !renameAssets) throw new Error('当前宿主不支持安全迁移。');
         const assetRequest = { ...request, documentKey: active.preview.key, registered: active.preview.registered, rename: true };
         if (!active.plan || active.plan.name !== name || (active.move && active.plan.targetDirectory !== request.targetDirectory)) {
           active.plan = await previewAssets(assetRequest);
-          error.textContent = (active.move ? '目标目录：' + (request.targetDirectory || '.') + '；' : '') + '新资源目录：' + active.plan.folder + '；图片 ' + active.plan.images + ' 张；引用 ' + active.plan.references + ' 处。旧文档备份，旧图片保留；打开文档的撤销历史重新开始。其他文档链接不会自动修复。';
+          error.textContent = (active.move ? '目标目录：' + (request.targetDirectory || '.') + '；' : '') + (active.plan.folder ? '新资源目录：' + active.plan.folder + '；' : '') + '图片 ' + active.plan.images + ' 张；图片引用 ' + active.plan.references + ' 处；普通链接 ' + (active.plan.linkReferences || 0) + ' 处。旧文档备份，旧图片保留；打开文档的撤销历史重新开始。其他文档链接不会自动修复。';
           submit.textContent = active.move ? '确认移动并备份' : '确认重命名并备份';
           return;
         }
@@ -91,8 +92,8 @@ export function bindFileRename({ dialog, form, input, error, cancel, title, dest
         if (!dialog.open || session !== active) return;
         active.preview = result; active.revision = result.revision; input.value = result.name;
         resetPlan();
-        if (move && !result.canMove && !result.requiresAssets) { error.textContent = '此文档可能含图片或路径依赖，当前暂不支持跨目录移动。'; return; }
-        if (result.requiresAssets) error.textContent = '检测到图片资源或相关引用，必须先预览迁移方案。';
+        if (move && !result.canMove && !needsPlan(active)) { error.textContent = '此文档可能含图片或路径依赖，当前暂不支持跨目录移动。'; return; }
+        if (needsPlan(active)) error.textContent = '检测到图片资源或路径依赖，必须先预览安全迁移方案；不支持的语法将拒绝。';
         if (inspectImpact) {
           let impact;
           try { impact = await inspectImpact(active.source); }

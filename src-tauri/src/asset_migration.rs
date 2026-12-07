@@ -37,6 +37,7 @@ pub(crate) struct MigrationPreview {
     folder: String,
     images: usize,
     references: usize,
+    link_references: usize,
     bytes: usize,
     plan_id: String,
     target_directory: Option<String>,
@@ -70,6 +71,7 @@ struct Plan {
     registered: bool,
     destination: Option<(PathBuf, PathBuf)>,
     images: Vec<(String, Vec<u8>)>,
+    link_targets: Vec<String>,
     preview: MigrationPreview,
 }
 
@@ -104,7 +106,52 @@ fn encoded_folder(folder: &str) -> String {
     utf8_percent_encode(folder, SEGMENT_ESCAPES).to_string()
 }
 
-fn rewrite_for_move(content: &str, old: &str, new: &str, moving: bool) -> Result<(String, BTreeSet<String>, usize), String> {
+// Only unindented, standalone [label](relative/path#anchor) lines.
+// Reject ambiguous syntax rather than guessing at Markdown source spans.
+struct LinkContext<'a> { root: &'a Path, source: &'a str, target: &'a str }
+
+fn ordinary_link(line: &str, ctx: &LinkContext<'_>) -> Result<Option<(String, String)>, String> {
+    let Some(body) = line.strip_prefix('[').and_then(|s| s.strip_suffix(')')) else { return Ok(None); };
+    let Some((label, raw)) = body.split_once("](") else { return Ok(None); };
+    if label.is_empty() || label.chars().any(|c| c.is_control() || "[]()!*_~|".contains(c))
+        || raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control() || "[]()!*|".contains(c)) {
+        return Err("链接语法超出安全改写范围。".into());
+    }
+    let (path, fragment) = raw.split_once('#').map(|(p,f)| (p, Some(f))).unwrap_or((raw,None));
+    if path.is_empty() || path.ends_with('/') || path.ends_with("/.") || path.ends_with("/..")
+        || path.to_ascii_lowercase().contains("%2f") || path.to_ascii_lowercase().contains("%5c")
+        || fragment.is_some_and(|s| s.is_empty() || s.contains('#')) {
+        return Err("不支持空路径、目录末尾分隔符或含歧义的链接。".into());
+    }
+    let id = crate::reference_audit::relative_target(ctx.source, raw)
+        .map_err(|_| "链接不是可确认的工作区内相对路径。")?;
+    if id.eq_ignore_ascii_case(ctx.source) || id.eq_ignore_ascii_case(ctx.target)
+        || id.split('/').any(|s| s.to_ascii_lowercase().ends_with(".assets"))
+        || crate::reference_audit::target_status(ctx.root, &id) != "exists"
+        || !fs::symlink_metadata(ctx.root.join(&id)).map_err(|e| e.to_string())?.is_file() {
+        return Err("链接指向自身、托管图片、非普通文件或无法确认的目标。".into());
+    }
+    let mut from: Vec<&str> = ctx.target.split('/').collect();
+    from.pop();
+    let to: Vec<&str> = id.split('/').collect();
+    let shared = from.iter().zip(&to).take_while(|(a,b)| a == b).count();
+    // Encode every unsafe segment character, including Markdown punctuation.
+    const LINK_ESCAPES: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'.').remove(b'-').remove(b'_').remove(b'~');
+    let mut segments = vec!["..".to_string(); from.len()-shared];
+    segments.extend(to[shared..].iter().map(|s| utf8_percent_encode(s, LINK_ESCAPES).to_string()));
+    let mut destination = segments.join("/");
+    if let Some(fragment) = fragment {
+        destination.push('#'); destination.push_str(fragment);
+    }
+    if crate::reference_audit::relative_target(ctx.target, &destination).ok().as_deref() != Some(id.as_str()) {
+        return Err("新链接无法验证为同一目标。".into());
+    }
+    Ok(Some((format!("[{label}]({destination})"), id)))
+}
+
+fn rewrite_with_links(content: &str, old: &str, new: &str, moving: bool, ctx: Option<&LinkContext<'_>>)
+    -> Result<(String, BTreeSet<String>, usize, Vec<String>), String> {
     // Refuse contexts which can turn a standalone line into literal text
     // (fences, multiline inline code, HTML blocks, entities, YAML front matter).
     // This is intentionally a small supported subset, not a Markdown parser.
@@ -119,6 +166,7 @@ fn rewrite_for_move(content: &str, old: &str, new: &str, moving: bool) -> Result
     let mut result = String::with_capacity(content.len());
     let mut names = BTreeSet::new();
     let mut references = 0;
+    let mut link_targets = Vec::new();
     for segment in content.split_inclusive('\n') {
         let (line, ending) = if let Some(s) = segment.strip_suffix("\r\n") { (s, "\r\n") }
             else if let Some(s) = segment.strip_suffix('\n') { (s, "\n") } else { (segment, "") };
@@ -135,14 +183,28 @@ fn rewrite_for_move(content: &str, old: &str, new: &str, moving: bool) -> Result
                 return Err("存在非标准托管图片引用或资源路径文字，拒绝自动改写。".into());
             }
             if moving && !simple_move_content(Path::new("document.md"), line) {
-                return Err("文档含其他相对链接或疑似路径依赖，当前不支持跨目录迁移。".into());
+                if let Some(ctx) = ctx {
+                    if let Some((rewritten, id)) = ordinary_link(line, ctx)? {
+                        link_targets.push(id);
+                        if link_targets.len() > 256 { return Err("普通链接超出迁移数量限制。".into()); }
+                        result.push_str(&rewritten);
+                        result.push_str(ending);
+                        continue;
+                    }
+                }
+                return Err("文档含无法安全改写的链接或路径依赖，请手动处理。".into());
             }
             result.push_str(line);
         }
         result.push_str(ending);
     }
-    if names.is_empty() { return Err("未找到可安全迁移的标准插图引用。".into()); }
-    Ok((result, names, references))
+    if names.is_empty() && link_targets.is_empty() { return Err("未找到可安全迁移的标准插图或普通链接。".into()); }
+    Ok((result, names, references, link_targets))
+}
+
+#[cfg(test)]
+fn rewrite_for_move(content: &str, old: &str, new: &str, moving: bool) -> Result<(String, BTreeSet<String>, usize), String> {
+    rewrite_with_links(content, old, new, moving, None).map(|(text, names, count, _)| (text,names,count))
 }
 
 #[cfg(test)]
@@ -208,7 +270,6 @@ fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, Stri
     }
     let source_folder = parent.join(&old);
     let target_folder = target_parent.join(&new);
-    safe_existing(&source_folder, true)?;
     absent(&target_folder)?;
     let original = bounded_read(&source, MAX_FILE_BYTES as usize)?;
     if revision_of(&original) != request.revision { return Err("磁盘文档已变化，请重新载入。".into()); }
@@ -219,7 +280,19 @@ fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, Stri
     if encode_text(&content, &encoding, bom)? != original {
         return Err("原编码无法无损往返，拒绝迁移。".into());
     }
-    let (rewritten, names, references) = rewrite_for_move(&content, &old, &new, destination.is_some())?;
+    let source_id;
+    let target_id;
+    let link_context = if let Some((root, _)) = &destination {
+        source_id = source.strip_prefix(root).map_err(|_| "原文档超出工作区。")?
+            .to_str().ok_or("原文档路径编码无效。")?.replace('\\', "/");
+        target_id = target.strip_prefix(root).map_err(|_| "目标超出工作区。")?
+            .to_str().ok_or("目标路径编码无效。")?.replace('\\', "/");
+        Some(LinkContext { root, source:&source_id, target:&target_id })
+    } else { None };
+    let (rewritten, names, references, link_targets) = rewrite_with_links(&content, &old, &new, destination.is_some(), link_context.as_ref())?;
+    // A link-only move must not silently abandon an existing asset folder.
+    if names.is_empty() { absent(&source_folder)?; }
+    else { safe_existing(&source_folder, true)?; }
     let bytes = encode_text(&rewritten, &encoding, bom)?;
     if bytes.len() > MAX_FILE_BYTES as usize { return Err("新文档超过大小限制。".into()); }
     let mut images = Vec::new();
@@ -240,11 +313,11 @@ fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, Stri
     let fingerprint = serde_json::json!({
         "source": crate::path_string(&source), "target": crate::path_string(&target),
         "revision": request.revision, "newRevision": revision_of(&bytes), "rename": request.rename, "registered": doc.is_some(), "targetDirectory": request.target_directory, "root": request.root,
-        "images": images.iter().map(|(n,b)| (n, revision_of(b))).collect::<Vec<_>>(),
+        "images": images.iter().map(|(n,b)| (n, revision_of(b))).collect::<Vec<_>>(), "linkTargets": &link_targets,
     });
-    let preview = MigrationPreview { name: request.name.clone(), folder: new, images: images.len(),
-        references, bytes: total, plan_id: revision_of(fingerprint.to_string().as_bytes()), target_directory: request.target_directory.clone() };
-    Ok(Plan { source, source_folder, target, target_folder, bytes, content: rewritten, registered: doc.is_some(), destination, images, preview })
+    let preview = MigrationPreview { name: request.name.clone(), folder: if images.is_empty() { String::new() } else { new }, images: images.len(),
+        references, link_references: link_targets.len(), bytes: total, plan_id: revision_of(fingerprint.to_string().as_bytes()), target_directory: request.target_directory.clone() };
+    Ok(Plan { source, source_folder, target, target_folder, bytes, content: rewritten, registered: doc.is_some(), destination, images, link_targets, preview })
 }
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| e.to_string())?;
@@ -267,7 +340,7 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
     let result = (|| -> Result<MigrationOutcome, String> {
         safe_existing(&staging, true)?;
         let staged_assets = staging.join("images");
-        fs::create_dir(&staged_assets).map_err(|e| e.to_string())?;
+        if !p.images.is_empty() { fs::create_dir(&staged_assets).map_err(|e| e.to_string())?; }
         for (name, bytes) in &p.images {
             safe_existing(&staged_assets, true)?;
             write_new(&staged_assets.join(name), bytes)?;
@@ -276,12 +349,12 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
         let staged_doc = staging.join("document.tmp");
         write_new(&staged_doc, &p.bytes)?;
         // Recheck after staging, including resource content changes.
-        safe_existing(&p.source_folder, true)?;
+        if !p.images.is_empty() { safe_existing(&p.source_folder, true)?; }
         let current = plan(state, &request)?;
         if current.preview.plan_id != p.preview.plan_id {
             return Err("原文档或图片在迁移期间变化，取消发布。".into());
         }
-        safe_existing(&staged_assets, true)?;
+        if !p.images.is_empty() { safe_existing(&staged_assets, true)?; }
         safe_existing(&staged_doc, false)?;
         if bounded_read(&staged_doc, MAX_FILE_BYTES as usize)? != p.bytes {
             return Err("暂存文档已变化，取消发布。".into());
@@ -293,9 +366,9 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
         }
         // Publish images first, then document. If the second publication
         // fails, keep the copied resources; original is never altered.
-        rename_no_replace(&staged_assets, &p.target_folder)?;
+        if !p.images.is_empty() { rename_no_replace(&staged_assets, &p.target_folder)?; }
         rename_no_replace(&staged_doc, &p.target).map_err(|e| format!(
-            "新图片目录已发布，但新文档发布失败：{e}。原文档和原资源仍保留；请检查 {}。",
+            "新文档发布失败：{e}。原文档和原资源仍保留；如有已发布图片请检查 {}。",
             p.target_folder.display()))?;
         let mut outcome = MigrationOutcome {
             path: crate::path_string(&p.target), renamed: false,
@@ -311,7 +384,14 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
         // After publication, any failure is a copy-only outcome, never
         // a destructive rollback. Keep old assets for other documents.
         let retirement = (|| -> Result<(), String> {
-            safe_existing(&p.target_folder, true)?;
+            if !p.images.is_empty() { safe_existing(&p.target_folder, true)?; }
+            if let Some((root, _)) = &p.destination {
+                for id in &p.link_targets {
+                    if crate::reference_audit::target_status(root,id) != "exists" || !fs::symlink_metadata(root.join(id)).map_err(|e|e.to_string())?.is_file() {
+                        return Err("相对链接目标在发布期间发生变化。".into());
+                    }
+                }
+            }
             if bounded_read(&p.target, MAX_FILE_BYTES as usize)? != p.bytes {
                 return Err("新文档发布后发生变化。".into());
             }
@@ -526,6 +606,56 @@ mod tests {
         assert!(state.opened_files.lock().unwrap().is_empty());
         assert!(root.join("新 名.md").exists());
         assert!(!root.join("a.md").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn ordinary_link_move_preview_preserves_target_and_rejects_unsafe_inputs() {
+        let (state, root, mut request) = fixture();
+        crate::add_known_root(&state,&root).unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::create_dir(root.join("链接")).unwrap();
+        fs::write(root.join("链接/中文 文件.md"), "# 文档").unwrap();
+        fs::remove_dir_all(root.join("a.assets")).unwrap();
+        let original = "\u{feff}# 中文\r\n\r\n[说明](链接/中文%20文件.md#heading)\r\n";
+        fs::write(root.join("a.md"),original).unwrap();
+        request.revision=revision_of(original.as_bytes());
+        request.rename=true; request.name="a.md".into();
+        request.root=Some(crate::path_string(&root)); request.id=Some("a.md".into());
+        request.registered=Some(true); request.target_directory=Some("sub".into());
+        let p=plan(&state,&request).unwrap();
+        assert_eq!(p.preview.images,0);
+        assert_eq!(p.preview.link_references,1);
+        assert!(p.content.contains("[说明](../%E9%93%BE%E6%8E%A5/%E4%B8%AD%E6%96%87%20%E6%96%87%E4%BB%B6.md#heading)\r\n"));
+        assert_eq!(p.link_targets,vec!["链接/中文 文件.md".to_string()]);
+        assert!(!p.target.exists() && !p.target_folder.exists());
+        let ctx=LinkContext {root:&root,source:"a.md",target:"sub/a.md"};
+        for raw in ["[x](../outside.md)","[x](a.md)","[x](missing.md)","[x](https://example.com)","prefix [x](链接/中文%20文件.md)","[x](链接%2F中文%20文件.md)"] {
+            assert!(rewrite_with_links(raw,"a.assets","a.assets",true,Some(&ctx)).is_err(),"{raw}");
+        }
+        fs::remove_file(root.join("链接/中文 文件.md")).unwrap();
+        assert!(plan(&state,&request).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn link_only_move_keeps_original_backup_without_creating_assets() {
+        let (state, root, mut request)=fixture();
+        crate::add_known_root(&state,&root).unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::remove_dir_all(root.join("a.assets")).unwrap();
+        fs::write(root.join("b.md"),"target").unwrap();
+        let raw=b"[link](b.md)\r\n";
+        fs::write(root.join("a.md"),raw).unwrap();
+        request.revision=revision_of(raw); request.rename=true; request.name="a.md".into();
+        request.root=Some(crate::path_string(&root)); request.id=Some("a.md".into());
+        request.registered=Some(true); request.target_directory=Some("sub".into());
+        request.plan_id=Some(plan(&state,&request).unwrap().preview.plan_id);
+        let result=execute(&state,request).unwrap();
+        assert!(result.renamed && result.moved);
+        assert_eq!(fs::read(root.join("sub/a.md")).unwrap(),b"[link](../b.md)\r\n");
+        assert_eq!(fs::read(result.backup_path.unwrap()).unwrap(),raw);
+        assert!(!root.join("sub/a.assets").exists() && !root.join("a.md").exists());
+        assert_eq!(fs::read(root.join("b.md")).unwrap(),b"target");
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

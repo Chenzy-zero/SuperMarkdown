@@ -184,7 +184,7 @@ fn inventory(state: &WorkspaceState, root: &str) -> Result<Inventory, String> {
 // Percent decoding is done once. A decoded path is always relative to the
 // document parent and stays inside the authorized workspace. Never probe
 // drive/UNC paths, URI schemes, internal directories or malformed escapes.
-fn relative_target(source: &str, raw: &str) -> Result<String, &'static str> {
+pub(crate) fn relative_target(source: &str, raw: &str) -> Result<String, &'static str> {
     if raw.is_empty() || raw.len() > MAX_PATH || raw.chars().any(char::is_control) { return Err("unsupported"); }
     if raw.starts_with('#') { return Err("fragment"); }
     let before_fragment = raw.split('#').next().unwrap_or("");
@@ -221,7 +221,7 @@ fn relative_target(source: &str, raw: &str) -> Result<String, &'static str> {
     if id.is_empty() || id.len() > MAX_PATH { return Err("unsupported"); }
     Ok(id)
 }
-fn target_status(root: &Path, id: &str) -> &'static str {
+pub(crate) fn target_status(root: &Path, id: &str) -> &'static str {
     let mut path = root.to_path_buf();
     for segment in id.split('/') {
         path.push(segment);

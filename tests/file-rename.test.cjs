@@ -172,3 +172,20 @@ test('rename blocks confirmation until advisory scan completes and risk is ackno
   assert.equal(f.submit.disabled,false);
   f.input.value='b.md';await f.form.onsubmit(event);assert.equal(calls.length,1);
 });
+
+test('link-only move requires preview and confirmation but same-directory rename stays native', async () => {
+  const previews=[], commits=[], direct=[], destination={focus(){}};
+  const f=await fixture(async()=>({name:'a.md',revision:'r',key:'a',registered:false,canMove:false,requiresAssets:false,requiresLinkRewrite:true}),
+    async req=>{direct.push(req);return {id:'b.md'};}, {destination,destinationRow:{},
+      previewAssets:async req=>{previews.push(req);return {name:req.name,targetDirectory:req.targetDirectory,folder:'',images:0,references:0,linkReferences:1,planId:'p'};},
+      renameAssets:async req=>{commits.push(req);return {renamed:true,moved:true};}});
+  await f.api.open(root,true);
+  destination.value='sub';
+  await f.form.onsubmit(event);
+  assert.equal(previews.length,1);assert.equal(commits.length,0);
+  assert.match(f.error.textContent,/普通链接 1 处/);
+  await f.form.onsubmit(event);
+  assert.equal(commits.length,1);assert.equal(direct.length,0);
+  await f.api.open(root); f.input.value='b.md'; await f.form.onsubmit(event);
+  assert.equal(direct.length,1);
+});
