@@ -89,7 +89,7 @@ export function bindFileRename({ dialog, form, input, error, cancel, title, dest
       if (impactReport) impactReport.textContent = inspectImpact ? '正在检查工作区引用影响…' : '';
       if (impactAck) impactAck.checked = false;
       if (impactRow) impactRow.hidden = true;
-      if (title) title.textContent = move ? '移动文件' : '重命名文件';
+      if (title) title.textContent = move ? '移动文件（同工作区、同卷）' : '重命名文件';
       if (destinationRow) destinationRow.hidden = !move;
       if (destination) { destination.value = ''; destination.required = move; }
       if (move && !destination) throw new Error('当前宿主不支持文件移动。');

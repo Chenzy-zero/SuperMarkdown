@@ -161,6 +161,43 @@ fn prepare(state: &WorkspaceState, request: RenameSource) -> Result<RenamePrevie
     Ok(result)
 }
 
+// Query existing directories only. A drive letter or string prefix is not a
+// volume identity: a mounted volume may have a path inside another drive.
+// Refuse ambiguous or inaccessible volume roots rather than copy/delete.
+#[cfg(windows)]
+fn volume_root(directory: &Path) -> Result<String, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
+    let info = fs::symlink_metadata(directory).map_err(|e| e.to_string())?;
+    if !info.is_dir() || redirected(&info)
+        || dunce::canonicalize(directory).map_err(|e| e.to_string())? != directory {
+        return Err("无法确认安全的卷目录，拒绝移动。".into());
+    }
+    let input: Vec<u16> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut output = vec![0u16; 32768];
+    if unsafe { GetVolumePathNameW(input.as_ptr(),output.as_mut_ptr(),output.len() as u32) } == 0 {
+        return Err(format!("无法确认磁盘卷，拒绝移动：{}",std::io::Error::last_os_error()));
+    }
+    let end = output.iter().position(|&x| x==0).ok_or("磁盘卷路径无效。")?;
+    if end == 0 { return Err("磁盘卷路径为空。".into()); }
+    String::from_utf16(&output[..end]).map_err(|_| "磁盘卷路径编码无效。".into())
+}
+
+fn compare_volume_roots(from: &str, to: &str) -> Result<(), String> {
+    if from.is_empty() || to.is_empty() || !from.eq_ignore_ascii_case(to) {
+        return Err("当前不支持跨磁盘卷移动；原文件保留，请在同一工作区内选择同卷目录。".into());
+    }
+    Ok(())
+}
+#[cfg(windows)]
+pub(crate) fn ensure_same_volume(from_directory: &Path, to_directory: &Path) -> Result<(), String> {
+    compare_volume_roots(&volume_root(from_directory)?, &volume_root(to_directory)?)
+}
+// Non-Windows builds can exercise read-only planning; native execution
+// remains explicitly Windows-only.
+#[cfg(not(windows))]
+pub(crate) fn ensure_same_volume(_from_directory: &Path, _to_directory: &Path) -> Result<(), String> { Ok(()) }
+
 #[cfg(windows)]
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
@@ -170,7 +207,13 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> Result<(), String> {
     // No REPLACE_EXISTING and no COPY_ALLOWED: never overwrite a racing
     // destination, and do not emulate a move by copying/deleting.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+        let error = std::io::Error::last_os_error();
+        // ERROR_NOT_SAME_DEVICE (17): the kernel is the final authority,
+        // even if a mount changed since the read-only volume preflight.
+        if error.raw_os_error() == Some(17) {
+            return Err("系统拒绝跨磁盘卷移动；不会自动复制或删除源文件。".into());
+        }
+        return Err(error.to_string());
     }
     Ok(())
 }
@@ -191,6 +234,9 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResul
     }
     if destination.is_some() && source.file_name().and_then(|n| n.to_str()) != Some(request.name.as_str()) {
         return Err("移动操作保留原文件名。".into());
+    }
+    if let Some((_, directory)) = &destination {
+        ensure_same_volume(source.parent().ok_or("源目录无效。")?,directory)?;
     }
     let target = if let Some((_, directory)) = &destination { directory.join(&request.name) }
         else { source.with_file_name(&request.name) };
@@ -251,6 +297,7 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResul
         return Err("原文件或资源状态在提交前发生变化，请重新预检。".into());
     }
     reject_asset_folder(&target)?;
+    ensure_same_volume(source.parent().ok_or("源目录无效。")?,target.parent().ok_or("目标目录无效。")?)?;
     rename_no_replace(&source, &target)?;
     if let Some(mut file) = registered {
         file.path = target;
@@ -288,6 +335,24 @@ mod tests {
     }
     fn request(root: &Path, id: &str, name: &str, revision: &str) -> RenameRequest {
         RenameRequest { root: root.to_string_lossy().into_owned(), id: id.into(), name: name.into(), revision: revision.into(), document_key: None, target_directory: None, open_keys: Vec::new() }
+    }
+    #[test]
+    fn different_or_unknown_volume_roots_are_refused() {
+        assert!(compare_volume_roots("C:\\","c:\\").is_ok());
+        assert!(compare_volume_roots("C:\\","D:\\").is_err());
+        assert!(compare_volume_roots("C:\\","C:\\mount\\").is_err());
+        assert!(compare_volume_roots("","").is_err());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn native_volume_preflight_accepts_existing_same_volume_directories() {
+        let (_state,root)=fixture();
+        let child=root.join("中文");
+        fs::create_dir(&child).unwrap();
+        let child=dunce::canonicalize(&child).unwrap();
+        assert!(ensure_same_volume(&root,&child).is_ok());
+        assert!(ensure_same_volume(&root,&root.join("missing")).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn invalid_names_and_path_traversal_are_rejected() {

@@ -257,6 +257,8 @@ fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, Stri
         _ => return Err("跨目录迁移必须提供授权工作区、源路径及登记状态。".into()),
     };
     let target_parent = destination.as_ref().map(|(_, dir)| dir.as_path()).unwrap_or(parent);
+    crate::file_rename::ensure_same_volume(parent,target_parent)?;
+    if let Some((root,_))=&destination { crate::file_rename::ensure_same_volume(parent,root)?; }
     let target = target_parent.join(&request.name);
     if target.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase() != ext {
         return Err("请保留 Markdown 原扩展名。".into());
@@ -437,6 +439,7 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
             let original = bounded_read(&p.source, MAX_FILE_BYTES as usize)?;
             if revision_of(&original) != request.revision { return Err("原文档发生变化。".into()); }
             let kind = if p.destination.is_some() { crate::recycle::RecoveryKind::Move } else { crate::recycle::RecoveryKind::Rename };
+            crate::file_rename::ensure_same_volume(parent,&recovery_root)?;
             let (record, backup) = crate::recycle::prepare_backup(&recovery_root, &source_id, &original, kind, Some(successor_id))?;
             let backup_path = crate::path_string(&backup);
             if revision_of(&bounded_read(&p.source, MAX_FILE_BYTES as usize)?) != request.revision {
@@ -450,6 +453,7 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
             if bounded_read(&p.target, MAX_FILE_BYTES as usize)? != p.bytes {
                 return Err("新文档在备份记录写入后发生变化。".into());
             }
+            crate::file_rename::ensure_same_volume(parent,backup.parent().ok_or("回收目录无效。")?)?;
             rename_no_replace(&p.source, &backup)?;
             // No fallible filesystem operation after retiring the original.
             if let Some(mut doc) = doc {

@@ -219,12 +219,14 @@ fn delete(state: &WorkspaceState, request: DeleteRequest) -> Result<Record, Stri
     let bytes = read_file(&source, MAX_FILE_BYTES)?;
     decode_text(&bytes)?;
     if revision_of(&bytes) != request.revision { return Err("文件已变化，请重新预检。".into()); }
+    crate::file_rename::ensure_same_volume(source.parent().ok_or("源目录无效。")?,&root)?;
     let (record, stored) = prepare_backup(&root, &request.id, &bytes, RecoveryKind::Delete, None)?;
     if source_path(state, &request.root, &request.id)? != source
         || revision_of(&read_file(&source, MAX_FILE_BYTES)?) != record.revision {
         return Err("文件在回收前发生变化；原文件保留。".into());
     }
     verify_prepared_backup(&root, &record, &stored)?;
+    crate::file_rename::ensure_same_volume(source.parent().ok_or("源目录无效。")?,stored.parent().ok_or("回收目录无效。")?)?;
     rename_no_replace(&source, &stored).map_err(|e| format!("移入回收站失败，原文件保留：{e}"))?;
     opened.remove(&key);
     Ok(record)
@@ -290,6 +292,7 @@ pub(crate) fn restore(state: &WorkspaceState, request: RestoreRequest) -> Result
     if record_at(&entry, &request.token)? != record || read_file(&stored, MAX_FILE_BYTES)? != bytes {
         return Err("回收记录或文档在恢复前发生变化，保留回收数据。".into());
     }
+    crate::file_rename::ensure_same_volume(&entry,&destination)?;
     rename_no_replace(&stored, &target)?;
     // Metadata intentionally remains; never recursively clean recovery data.
     Ok(record)
