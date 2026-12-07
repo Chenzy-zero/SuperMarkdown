@@ -11,11 +11,22 @@ pub(crate) struct RenameSource { root: String, id: String }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RenameRequest { root: String, id: String, name: String, revision: String }
+pub(crate) struct RenameRequest {
+    root: String, id: String, name: String, revision: String,
+    // Only a clean, currently open renderer document may authorize migration
+    // of a registered identity. The disk revision must match that document.
+    document_key: Option<String>,
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RenamePreview { name: String, revision: String }
+pub(crate) struct RenamePreview { name: String, revision: String, key: String, registered: bool }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RenameResult {
+    id: String, old_key: String, key: String, path: String, name: String, revision: String,
+}
 
 fn redirected(info: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -91,16 +102,18 @@ fn preview(path: &Path) -> Result<RenamePreview, String> {
     Ok(RenamePreview {
         name: path.file_name().and_then(|name| name.to_str()).ok_or("文件名称无效。")?.into(),
         revision: revision_of(&bytes),
+        key: path_key(path),
+        registered: false,
     })
 }
 
 fn prepare(state: &WorkspaceState, request: RenameSource) -> Result<RenamePreview, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
     let path = source_path(state, &request.root, &request.id)?;
     let opened = state.opened_files.lock().map_err(|_| "文件状态不可用。")?;
-    if opened.contains_key(&path_key(&path)) {
-        return Err("本次会话中已打开过该文件。请保存并关闭应用，重新启动后从目录树重命名。".into());
-    }
-    preview(&path)
+    let mut result = preview(&path)?;
+    result.registered = opened.contains_key(&result.key);
+    Ok(result)
 }
 
 #[cfg(windows)]
@@ -122,7 +135,7 @@ fn rename_no_replace(_from: &Path, _to: &Path) -> Result<(), String> {
     Err("当前仅支持 Windows 原生文件重命名。".into())
 }
 
-fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<String, String> {
+fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResult, String> {
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
     if !valid_name(&request.name) { return Err("文件名无效或属于保留名称。".into()); }
     let source = source_path(state, &request.root, &request.id)?;
@@ -132,9 +145,15 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<String, Str
     let source_key = path_key(&source);
     let target_key = path_key(&target);
     if source_key == target_key { return Err("请输入不同的文件名；暂不支持仅改变大小写。".into()); }
-    let opened = state.opened_files.lock().map_err(|_| "文件状态不可用。")?;
-    if opened.contains_key(&source_key) || opened.contains_key(&target_key) {
-        return Err("源文件或目标文件曾在本次会话中打开，请重启应用后重试。".into());
+    let mut opened = state.opened_files.lock().map_err(|_| "文件状态不可用。")?;
+    let registered = opened.get(&source_key).cloned();
+    match (&registered, request.document_key.as_deref()) {
+        (Some(file), Some(key)) if key == source_key.as_str() && file.path == source => {},
+        (None, None) => {},
+        _ => return Err("文件身份已变化，或源文件曾打开但当前不在标签页中；请重新打开文件后重试。".into()),
+    }
+    if opened.contains_key(&target_key) {
+        return Err("目标路径曾在本次会话登记，不能覆盖其文件身份。".into());
     }
     match fs::symlink_metadata(&target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
@@ -150,9 +169,21 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<String, Str
     if source_path(state, &request.root, &request.id)? != source {
         return Err("文件路径已变化，请刷新目录。".into());
     }
-    rename_no_replace(&source, &target)?;
+    // Build the response before moving. After the OS succeeds, the only
+    // state transition is an infallible map update; do not reread disk here.
     let parent = request.id.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("");
-    Ok(if parent.is_empty() { request.name } else { format!("{parent}/{}", request.name) })
+    let id = if parent.is_empty() { request.name.clone() } else { format!("{parent}/{}", request.name) };
+    let result = RenameResult {
+        id, old_key: source_key.clone(), key: target_key.clone(),
+        path: crate::path_string(&target), name: request.name, revision: request.revision,
+    };
+    rename_no_replace(&source, &target)?;
+    if let Some(mut file) = registered {
+        file.path = target;
+        opened.remove(&source_key);
+        opened.insert(target_key, file);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -161,7 +192,7 @@ pub(crate) fn prepare_file_rename(state: State<'_, WorkspaceState>, request: Ren
 }
 
 #[tauri::command]
-pub(crate) fn rename_file(state: State<'_, WorkspaceState>, request: RenameRequest) -> Result<String, String> {
+pub(crate) fn rename_file(state: State<'_, WorkspaceState>, request: RenameRequest) -> Result<RenameResult, String> {
     execute(&state, request)
 }
 
@@ -181,7 +212,7 @@ mod tests {
         RenameSource { root: root.to_string_lossy().into_owned(), id: id.into() }
     }
     fn request(root: &Path, id: &str, name: &str, revision: &str) -> RenameRequest {
-        RenameRequest { root: root.to_string_lossy().into_owned(), id: id.into(), name: name.into(), revision: revision.into() }
+        RenameRequest { root: root.to_string_lossy().into_owned(), id: id.into(), name: name.into(), revision: revision.into(), document_key: None }
     }
     #[test]
     fn invalid_names_and_path_traversal_are_rejected() {
@@ -215,7 +246,8 @@ mod tests {
         fs::create_dir(root.join("c.assets")).unwrap();
         assert!(execute(&state, request(&root, "a.md", "c.md", &current.revision)).is_err());
         read_absolute(&state, &root.join("a.md"), Some(&root), None).unwrap();
-        assert!(prepare(&state, source(&root, "a.md")).is_err());
+        assert!(prepare(&state, source(&root, "a.md")).unwrap().registered);
+        assert!(execute(&state, request(&root, "a.md", "d.md", &current.revision)).is_err());
         assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "安全文本");
         assert!(!root.join("c.md").exists());
         fs::remove_dir_all(root).unwrap();
@@ -227,13 +259,42 @@ mod tests {
         let bytes = b"\xef\xbb\xbf# Title\r\n![x](images/a.png)\r\n";
         fs::write(root.join("a.md"), bytes).unwrap();
         let p = prepare(&state, source(&root, "a.md")).unwrap();
-        assert_eq!(execute(&state, request(&root, "a.md", "中文 笔记.md", &p.revision)).unwrap(), "中文 笔记.md");
+        assert_eq!(execute(&state, request(&root, "a.md", "中文 笔记.md", &p.revision)).unwrap().id, "中文 笔记.md");
         assert!(!root.join("a.md").exists());
         assert_eq!(fs::read(root.join("中文 笔记.md")).unwrap(), bytes);
         fs::write(root.join("target.md"), b"keep").unwrap();
         assert!(rename_no_replace(&root.join("中文 笔记.md"), &root.join("target.md")).is_err());
         assert_eq!(fs::read(root.join("target.md")).unwrap(), b"keep");
         assert_eq!(fs::read(root.join("中文 笔记.md")).unwrap(), bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn registered_identity_migrates_and_old_key_is_revoked() {
+        let (state, root) = fixture();
+        let old = root.join("a.md");
+        let bytes = b"\xef\xbb\xbf# hello\r\n";
+        fs::write(&old, bytes).unwrap();
+        let file = read_absolute(&state, &old, Some(&root), Some("utf-8")).unwrap();
+        let mut req = request(&root, "a.md", "b.md", &file.revision);
+        req.document_key = Some(file.key.clone());
+        let result = execute(&state, req).unwrap();
+        assert_eq!(result.old_key, file.key);
+        assert_eq!(result.revision, file.revision);
+        {
+            let opened = state.opened_files.lock().unwrap();
+            assert!(!opened.contains_key(&file.key));
+            let migrated = opened.get(&result.key).unwrap();
+            assert_eq!(migrated.path, root.join("b.md"));
+            assert_eq!(migrated.encoding, file.encoding);
+            assert_eq!(migrated.bom, file.bom);
+            assert_eq!(migrated.selected_encoding, file.selected_encoding);
+        }
+        assert!(!old.exists());
+        assert_eq!(fs::read(root.join("b.md")).unwrap(), bytes);
+        let reopened = read_absolute(&state, &root.join("b.md"), Some(&root), None).unwrap();
+        assert_eq!(reopened.key, result.key);
+        assert_eq!(reopened.revision, file.revision);
         fs::remove_dir_all(root).unwrap();
     }
     #[cfg(unix)]

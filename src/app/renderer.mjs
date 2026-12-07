@@ -22,7 +22,7 @@ import { bindFileDrop } from './file-drop.mjs';
 import { hydrateManagedImages, insertImageReferences } from './image-assets.mjs';
 import { bindImagePaste, imageClipboardBytes } from './image-paste.mjs';
 import { ActiveFolderFollower } from './active-folder.mjs';
-import { bindFileRename } from './file-rename.mjs';
+import { applyRenamedIdentity, bindFileRename, openRenameSnapshot } from './file-rename.mjs';
 window.runPrototypeUXChecks = runUXChecks;
 window.runPrototypeWorkspaceChecks = runWorkspaceChecks;
 window.runPrototypeLayoutChecks = runLayoutChecks;
@@ -51,7 +51,7 @@ let mode = 'visual';
 let richDirty = false;
 let sourceDirty = false;
 let rootFolder = null;
-let openRequest = 0;
+let openRequest = 0, pendingOpens = 0;
 let loading = false;
 let composing = false;
 let engine;
@@ -64,6 +64,7 @@ let resolveCloseDialog = null;
 let resolveConflict = null;
 let recoveryReady = !startup.drafts.length && !startup.recoveryError;
 let recoveryTimer = null, lastRecovery = null, recoveryFailure = startup.recoveryError || '';
+let recoveryWrites = Promise.resolve();
 let scanning = false;
 let incomingReady = false, incomingBusy = false, incomingScheduled = false;
 let secondary = null;
@@ -403,6 +404,7 @@ async function drainOpenFiles() {
 
 async function activateLink(request, side = 'left') {
   const sequence = ++openRequest;
+  pendingOpens++;
   try {
     const result = unwrap(await window.workspaceFiles.activateLink(request));
     if (sequence !== openRequest) return;
@@ -410,7 +412,7 @@ async function activateLink(request, side = 'left') {
     else if (result.type === 'folder') applyFolder(result.folder);
     else if (result.type === 'anchor') jumpToFragment(result.fragment, side);
     else if (result.type === 'external') $('status').textContent = '已交由默认浏览器打开。';
-  } catch (error) { showError(error); }
+  } catch (error) { showError(error); } finally { pendingOpens--; }
 }
 
 function isDirty(item) { return item.history.current.markdown !== item.savedText; }
@@ -423,9 +425,13 @@ async function flushRecovery() {
   if (!recoveryReady) return;
   capture(); secondary?.capture(); clearTimeout(recoveryTimer); recoveryTimer = null;
   const entries = recoverySnapshot(), serialized = JSON.stringify(entries);
-  if (serialized === lastRecovery) return;
-  try { unwrap(await window.workspaceFiles.writeRecovery(entries)); lastRecovery = serialized; recoveryFailure = ''; }
-  catch (error) { recoveryFailure = `恢复草稿写入失败：${error.message}`; showError(error); throw error; }
+  const write = recoveryWrites.catch(() => {}).then(async () => {
+    if (serialized === lastRecovery) return;
+    try { unwrap(await window.workspaceFiles.writeRecovery(entries)); lastRecovery = serialized; recoveryFailure = ''; }
+    catch (error) { recoveryFailure = `恢复草稿写入失败：${error.message}`; showError(error); throw error; }
+  });
+  recoveryWrites = write;
+  await write;
 }
 function scheduleRecovery() {
   if (!recoveryReady || recoveryTimer !== null) return;
@@ -437,7 +443,8 @@ function newDocument() {
   documents.push(item); selectDocument(documents.length - 1, { forceLeft: true });
 }
 async function openFile() {
-  try { const result = unwrap(await window.workspaceFiles.openFile()); if (result) { droppedRequests.push(result); await drainOpenFiles(); } } catch (error) { showError(error); }
+  pendingOpens++;
+  try { const result = unwrap(await window.workspaceFiles.openFile()); if (result) { droppedRequests.push(result); await drainOpenFiles(); } } catch (error) { showError(error); } finally { pendingOpens--; }
 }
 function askConflict(item) {
   if (resolveConflict || document.querySelector('dialog[open]')) return Promise.resolve('cancel');
@@ -560,9 +567,10 @@ function commitManagedImage(item, inserted, options = {}) {
 }
 
 // Issue #5: native picker imports images from the user's selected file.
+let imagePickerBusy = false;
 async function insertLocalImage() {
   const item = focusedDoc();
-  if (!item || item.kind !== 'markdown' || item.saving || composing || secondary?.composing) return;
+  if (!item || item.kind !== 'markdown' || item.saving || composing || secondary?.composing || imagePickerBusy) return;
   if (typeof window.workspaceFiles?.chooseImageAndImport !== 'function') {
     showError(new Error('当前文件宿主不支持图片资产导入，请使用 Tauri 版本。'));
     return;
@@ -570,11 +578,12 @@ async function insertLocalImage() {
   if (!item.file && !await saveDocument(item, true)) return;
   if (!item.file || focusedDoc() !== item) return;
   const side = activePane, openedLayout = layout;
+  imagePickerBusy = true;
   try {
     const inserted = unwrap(await window.workspaceFiles.chooseImageAndImport(item.file.key));
     if (!inserted) return;
     commitManagedImage(item, inserted, { side, expectedLayout: openedLayout });
-  } catch (error) { showError(error); }
+  } catch (error) { showError(error); } finally { imagePickerBusy = false; }
 }
 
 // Issue #6: screenshot clipboardData is captured from an actual paste event.
@@ -913,6 +922,8 @@ function showTabMenu(event, key) {
     ['移到右侧显示', () => moveFileRight(key)],
     ['在左侧打开', () => selectDocument(documents.indexOf(item), { forceLeft: true })],
     ['预览 + 源码同步', () => { selectDocument(documents.indexOf(item), { forceLeft: true }); setLayout('sync'); }, item.kind !== 'markdown'],
+    ['重命名…', () => fileRename.open({ id: item.file.id, root: item.file.root }),
+      !item.file || typeof window.workspaceFiles.prepareFileRename !== 'function'],
     ['复制完整路径', () => window.workspaceFiles.fileAction({ action: 'copy-path', key }).then(unwrap), !item.file],
     ['在文件夹中显示', () => window.workspaceFiles.fileAction({ action: 'reveal', key }).then(unwrap), !item.file],
   ];
@@ -995,9 +1006,12 @@ function applyFolder(folder, { reveal = true } = {}) {
 
 async function openWorkspaceFile(id, side = 'left', scope = rootFolder?.path) {
   const request = ++openRequest;
-  const file = unwrap(await window.workspaceFiles.read(id, scope));
-  if (request !== openRequest) return -1;
-  return acceptFile(file, side);
+  pendingOpens++;
+  try {
+    const file = unwrap(await window.workspaceFiles.read(id, scope));
+    if (request !== openRequest) return -1;
+    return acceptFile(file, side);
+  } finally { pendingOpens--; }
 }
 
 async function refreshFolder() {
@@ -1330,17 +1344,39 @@ $('tab-menu').addEventListener('keydown', event => {
 $('choose-folder').onclick = chooseFolder;
 $('refresh-folder').onclick = refreshFolder;
 $('new-markdown').onclick = () => promptNewMarkdown('');
+function canRenameFiles() {
+  return recoveryReady && !recoveryFailure && !closingTabs && !incomingBusy && !scanning
+    && !pendingOpens && !composing && !secondary?.composing && !imagePickerBusy && !htmlExportBusy
+    && !documents.some(item => item.saving || imagePasteBusy.has(item) || imageDropBusy.has(item));
+}
 const fileRename = bindFileRename({
   dialog: $('rename-file-dialog'), form: $('rename-file-form'), input: $('rename-file-name'),
   error: $('rename-file-error'), cancel: $('rename-file-cancel'),
-  prepare: request => window.workspaceFiles.prepareFileRename(request).then(unwrap),
+  prepare: async request => {
+    const preview = unwrap(await window.workspaceFiles.prepareFileRename(request));
+    capture(); secondary?.capture();
+    openRenameSnapshot(preview, documents, isDirty);
+    return preview;
+  },
   rename: request => window.workspaceFiles.renameFile(request).then(unwrap),
-  canStart: () => recoveryReady && !recoveryFailure && !closingTabs && !incomingBusy
-    && !documents.some(item => item.saving) && !document.querySelector('dialog[open]'),
-  onSuccess: async (id, scope) => {
-    $('status').textContent = '已重命名 · ' + id;
-    try { if (rootFolder?.path === scope) { await refreshFolder(); await revealTreeEntry(id); } }
-    catch (failure) { $('status').textContent = '文件已重命名，但目录刷新失败：' + failure.message; }
+  canStart: () => canRenameFiles() && !document.querySelector('dialog[open]'),
+  beforeRename: async preview => {
+    if (!canRenameFiles()) throw new Error('请先完成当前文件操作。');
+    capture(); secondary?.capture();
+    openRenameSnapshot(preview, documents, isDirty);
+    // Drain prior draft writes before changing a clean document's disk identity.
+    await flushRecovery();
+    if (!canRenameFiles()) throw new Error('文件操作状态已变化，请重试。');
+    const item = openRenameSnapshot(preview, documents, isDirty);
+    return item ? { documentKey: item.file.key } : {};
+  },
+  onSuccess: async (result, scope) => {
+    const item = documents.find(entry => entry.file?.key === result.oldKey);
+    applyRenamedIdentity(item, result, secondary);
+    updateUI();
+    try { if (rootFolder?.path === scope) { await refreshFolder(); await revealTreeEntry(result.id); } }
+    catch (failure) { showError(new Error('文件已重命名，但目录刷新失败：' + failure.message)); return; }
+    $('status').textContent = '已重命名 · ' + result.id;
   },
 });
 $('new-file-cancel').onclick = () => $('new-file-dialog').close();

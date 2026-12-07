@@ -557,6 +557,16 @@ fn read_absolute(
     requested_encoding: Option<&str>,
 ) -> Result<FileInfo, String> {
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
+    read_absolute_locked(state, file_path, root_override, requested_encoding)
+}
+
+// Caller holds file_identity. Avoid recursively locking it in save/inspect.
+fn read_absolute_locked(
+    state: &WorkspaceState,
+    file_path: &Path,
+    root_override: Option<&Path>,
+    requested_encoding: Option<&str>,
+) -> Result<FileInfo, String> {
     let full_path = dunce::canonicalize(file_path).map_err(|error| error.to_string())?;
     let metadata = fs::metadata(&full_path).map_err(|error| error.to_string())?;
     if !metadata.is_file() { return Err("请选择一个文本文件。".to_string()); }
@@ -900,6 +910,9 @@ async fn save_as(
     let parent = dunce::canonicalize(target.parent().ok_or_else(|| "保存路径无效。".to_string())?).map_err(|error| error.to_string())?;
     let target = parent.join(target.file_name().ok_or_else(|| "保存路径无效。".to_string())?);
     let key = path_key(&target);
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
+    // A source key may be absent for a recovered/missing draft; retain Save As
+    // behavior, but never overwrite a different registered file while renaming.
     for open_key in &request.open_keys {
         if Some(open_key) != request.key.as_ref() && open_key == &key {
             return Err("目标文件已在其他标签页打开，请选择其他位置。".to_string());
@@ -911,33 +924,36 @@ async fn save_as(
     let bytes = encode_text(&request.content, encoding, bom)?;
     write_atomic(&target, &bytes, expected.as_deref())?;
     add_known_root(&state, &parent)?;
-    read_absolute(&state, &target, Some(&parent), Some(encoding)).map(Some)
+    read_absolute_locked(&state, &target, Some(&parent), Some(encoding)).map(Some)
 }
 
 #[tauri::command]
 fn save(state: State<'_, WorkspaceState>, request: SaveRequest) -> Result<FileInfo, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     let opened = state.opened_files.lock().map_err(|_| "文件状态不可用。".to_string())?
         .get(&request.key).cloned().ok_or_else(|| "请先打开这个文件。".to_string())?;
     let encoding = request.format.as_ref().map(|value| value.encoding.as_str()).unwrap_or(opened.encoding.as_str());
     let bom = request.format.as_ref().map(|value| value.bom).unwrap_or(opened.bom);
     let bytes = encode_text(&request.content, encoding, bom)?;
     write_atomic(&opened.path, &bytes, Some(&request.revision))?;
-    read_absolute(&state, &opened.path, Some(&opened.root), Some(encoding))
+    read_absolute_locked(&state, &opened.path, Some(&opened.root), Some(encoding))
 }
 
 #[tauri::command]
 fn reload_encoding(state: State<'_, WorkspaceState>, request: ReloadEncodingRequest) -> Result<FileInfo, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     let opened = state.opened_files.lock().map_err(|_| "文件状态不可用。".to_string())?
         .get(&request.key).cloned().ok_or_else(|| "请先打开这个文件。".to_string())?;
-    read_absolute(&state, &opened.path, Some(&opened.root), Some(&request.encoding))
+    read_absolute_locked(&state, &opened.path, Some(&opened.root), Some(&request.encoding))
 }
 
 #[tauri::command]
 fn inspect(state: State<'_, WorkspaceState>, key: String) -> Result<Value, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     let opened = state.opened_files.lock().map_err(|_| "文件状态不可用。".to_string())?
         .get(&key).cloned().ok_or_else(|| "请先打开这个文件。".to_string())?;
     if !opened.path.exists() { return Ok(json!({ "missing": true })); }
-    read_absolute(&state, &opened.path, Some(&opened.root), opened.selected_encoding.as_deref())
+    read_absolute_locked(&state, &opened.path, Some(&opened.root), opened.selected_encoding.as_deref())
         .map(|file| json!(file))
 }
 

@@ -17,12 +17,12 @@ const event = { preventDefault() {} };
 test('rename submits the original scope, file ID and revision, then refreshes only that scope', async () => {
   const calls = [];
   const f = await fixture(async () => ({ name: 'a.md', revision: 'rev' }),
-    async request => { calls.push(request); return 'folder/中文.md'; });
+    async request => { calls.push(request); return { id: 'folder/中文.md' }; });
   await f.api.open(root);
   f.input.value = '中文.md';
   await f.form.onsubmit(event);
   assert.deepEqual(calls, [{ ...root, name: '中文.md', revision: 'rev' }]);
-  assert.deepEqual(f.successes, [['folder/中文.md', root.root]]);
+  assert.deepEqual(f.successes, [[{ id: 'folder/中文.md' }, root.root]]);
   assert.equal(f.dialog.open, false);
 });
 test('cancelled preflight cannot re-enable a later modal or submit a stale revision', async () => {
@@ -47,4 +47,36 @@ test('failed backend operation leaves dialog open and supports safe retry', asyn
   assert.equal(f.error.textContent, '目标文件已存在');
   assert.equal(f.submit.disabled, false);
   assert.equal(f.successes.length, 0);
+});
+
+test('open rename requires clean matching disk identity', async () => {
+  const { openRenameSnapshot } = await import('../src/app/file-rename.mjs');
+  const item = { key: 'a', file: { key: 'a', revision: 'rev' } };
+  const p = { key: 'a', revision: 'rev', registered: true };
+  assert.equal(openRenameSnapshot(p, [item], () => false), item);
+  assert.throws(() => openRenameSnapshot(p, [item], () => true), /未保存/);
+  assert.throws(() => openRenameSnapshot({ ...p, revision: 'new' }, [item], () => false));
+  assert.throws(() => openRenameSnapshot(p, [], () => false));
+  assert.equal(openRenameSnapshot({ ...p, registered: false }, [], () => false), null);
+});
+test('renaming an open document preserves history, baseline and right pane state', async () => {
+  const { applyRenamedIdentity } = await import('../src/app/file-rename.mjs');
+  const history = { current: { markdown: 'text', caret: 3 } };
+  const item = { key: 'a', name: 'a.md', history, savedText: 'text', mode: 'source',
+    file: { key: 'a', name: 'a.md', path: 'C:/root/dir/a.md', id: 'dir/a.md',
+      root: 'C:/root', directory: 'C:/root/dir', revision: 'rev', encoding: 'utf-8', bom: true } };
+  const view = { caret: 5, scrollTop: 9 };
+  const secondary = { key: 'a', states: new Map([['a', view], ['other', {}]]) };
+  applyRenamedIdentity(item, { key: 'b', oldKey: 'a', name: 'b.md', path: 'C:/root/dir/b.md', revision: 'rev' }, secondary);
+  assert.equal(item.key, 'b');
+  assert.equal(item.history, history);
+  assert.equal(item.savedText, 'text');
+  assert.equal(item.mode, 'source');
+  assert.equal(item.file.id, 'dir/b.md');
+  assert.equal(item.file.bom, true);
+  assert.equal(item.file.revision, 'rev');
+  assert.equal(secondary.key, 'b');
+  assert.equal(secondary.states.get('b'), view);
+  assert.equal(secondary.states.has('a'), false);
+  assert.equal(secondary.states.has('other'), true);
 });

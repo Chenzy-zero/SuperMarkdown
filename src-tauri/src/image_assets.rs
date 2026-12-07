@@ -216,6 +216,7 @@ pub(crate) fn import_dropped_path(
 fn import_bytes(state: &WorkspaceState, key: &str, bytes: &[u8])
     -> Result<ImageImportResult, String>
 {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
         return Err("图片必须是非空文件，大小不超过 8 MiB。".to_string());
     }
