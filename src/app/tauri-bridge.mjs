@@ -58,6 +58,8 @@ if (!window.workspaceFiles && typeof invoke === "function") {
     read: (id, root) => call("read", { id, root }),
     createMarkdown: request => call("create_markdown", { request }),
     entryAction: request => call("entry_action", { request }),
+    prepareFileRename: request => call("prepare_file_rename", { request }),
+    renameFile: request => call("rename_file", { request }),
     describeLink: request => call("describe_link", { request }),
     activateLink: request => call("activate_link", { request }),
     fileAction: request => call("file_action", { request })

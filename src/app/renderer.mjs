@@ -22,6 +22,7 @@ import { bindFileDrop } from './file-drop.mjs';
 import { hydrateManagedImages, insertImageReferences } from './image-assets.mjs';
 import { bindImagePaste, imageClipboardBytes } from './image-paste.mjs';
 import { ActiveFolderFollower } from './active-folder.mjs';
+import { bindFileRename } from './file-rename.mjs';
 window.runPrototypeUXChecks = runUXChecks;
 window.runPrototypeWorkspaceChecks = runWorkspaceChecks;
 window.runPrototypeLayoutChecks = runLayoutChecks;
@@ -208,6 +209,9 @@ function showFileMenu(event, entry) {
     ['打开', () => openWorkspaceFile(entry.id, 'left', entry.root)],
     ['在右侧打开', () => openWorkspaceFile(entry.id, 'right', entry.root)],
   ] : [];
+  if (entry.type === 'file' && typeof window.workspaceFiles.prepareFileRename === 'function') {
+    actions.push(['重命名…', () => fileRename.open({ id: entry.id, root: entry.root || rootFolder?.path })]);
+  }
   actions.push(
     ['新建 Markdown 文件', () => promptNewMarkdown(directoryId, entry.root || rootFolder?.path)],
     ['复制完整路径', () => window.workspaceFiles.entryAction({ action: 'copy-path', id: entry.id, root: entry.root || rootFolder?.path }).then(unwrap)],
@@ -1326,6 +1330,18 @@ $('tab-menu').addEventListener('keydown', event => {
 $('choose-folder').onclick = chooseFolder;
 $('refresh-folder').onclick = refreshFolder;
 $('new-markdown').onclick = () => promptNewMarkdown('');
+const fileRename = bindFileRename({
+  dialog: $('rename-file-dialog'), form: $('rename-file-form'), input: $('rename-file-name'),
+  error: $('rename-file-error'), cancel: $('rename-file-cancel'),
+  prepare: request => window.workspaceFiles.prepareFileRename(request).then(unwrap),
+  rename: request => window.workspaceFiles.renameFile(request).then(unwrap),
+  canStart: () => recoveryReady && !recoveryFailure && !closingTabs && !incomingBusy
+    && !documents.some(item => item.saving) && !document.querySelector('dialog[open]'),
+  onSuccess: async (id, scope) => {
+    if (rootFolder?.path === scope) { await refreshFolder(); await revealTreeEntry(id); }
+    $('status').textContent = '已重命名 · ' + id;
+  },
+});
 $('new-file-cancel').onclick = () => $('new-file-dialog').close();
 $('new-file-form').onsubmit = async event => {
   event.preventDefault();

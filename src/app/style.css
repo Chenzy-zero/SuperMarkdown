@@ -125,8 +125,8 @@ dialog p { line-height: 1.8; font-size: 14px; }
 #right-rich .vditor-panel svg { width: 18px; height: 18px; }
 #right-rich .outline-navigation > .vditor-panel { display: none !important; }
 .new-markdown { display: block; width: 100%; text-align: left; font-size: 13px; margin-top: 4px; }
-#new-file-name { width: 100%; margin-top: 10px; padding: 9px; font: inherit; border: 1px solid #bbcdb5; border-radius: 5px; }
-#new-file-error { color: #a33e32; min-height: 20px; }
+#new-file-name, #rename-file-name { width: 100%; margin-top: 10px; padding: 9px; font: inherit; border: 1px solid #bbcdb5; border-radius: 5px; }
+#new-file-error, #rename-file-error { color: #a33e32; min-height: 20px; }
 #toolbar-tooltip { position: fixed; z-index: 1200; max-width: min(400px, calc(100vw - 16px)); padding: 7px 10px; color: white; background: #294338; border-radius: 5px; font-size: 13px; line-height: 1.5; pointer-events: none; box-shadow: 0 3px 12px #0002; }
 .vditor-toolbar .vditor-tooltipped::before, .vditor-toolbar .vditor-tooltipped::after { display: none !important; }
 /* 工作台主题：同一组语义颜色覆盖编辑器、菜单和弹窗。 */
@@ -212,7 +212,7 @@ footer { background:var(--surface-2); border-color:var(--border); color:var(--mu
 .tab-menu hr { border-color:var(--border); }
 .tab-menu button { border-radius:7px; min-height:38px; }
 .tab-menu [aria-checked=true] { background:var(--tint); color:var(--accent); }
-#new-file-name, .vditor-input { background:var(--surface); border-color:var(--border); color:var(--text); }
+#new-file-name, #rename-file-name, .vditor-input { background:var(--surface); border-color:var(--border); color:var(--text); }
 #close-cancel { background:var(--tint); }
 #link-target, #toolbar-tooltip { color:var(--surface); background:var(--text); border-color:var(--border); border-radius:8px; }
 .editor-pane.file-drop-target::after { background:var(--tint); color:var(--accent); border-color:var(--accent); opacity:.94; }
