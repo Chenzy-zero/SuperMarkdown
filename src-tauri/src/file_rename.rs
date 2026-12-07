@@ -56,6 +56,11 @@ pub(crate) fn valid_name(name: &str) -> bool {
         && name.encode_utf16().count() <= 255
 }
 
+pub(crate) fn lifecycle_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    valid_name(name) && lower != ".git" && !lower.starts_with(".sm-")
+}
+
 fn markdown(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str())
         .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md"|"markdown"|"mdown"|"mkd")).unwrap_or(false)
@@ -77,18 +82,21 @@ fn reject_asset_folder(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn source_path(state: &WorkspaceState, root: &str, id: &str) -> Result<PathBuf, String> {
-    if id.is_empty() || id.contains('\\') || id.split('/').any(|segment| !valid_name(segment) || segment.to_ascii_lowercase() == ".sm-recycle")
+    if id.is_empty() || id.contains('\\') || id.split('/').any(|segment| !lifecycle_name(segment))
         || Path::new(id).components().any(|part| !matches!(part, Component::Normal(_))) {
         return Err("文件路径无效，或位于受保护的资源目录内。".into());
     }
-    let (root, actual) = resolve_path(state, id, root)?;
+    let (root, _) = resolve_path(state, "", root)?;
     let mut path = root;
-    for segment in id.split('/') {
+    let mut segments = id.split('/').peekable();
+    while let Some(segment) = segments.next() {
         path.push(segment);
         let info = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if redirected(&info) { return Err("不允许重命名链接或重定向目录中的文件。".into()); }
+        if redirected(&info) || (segments.peek().is_some() && !info.is_dir())
+            || dunce::canonicalize(&path).map_err(|e|e.to_string())? != path {
+            return Err("不允许操作链接、重定向或已变化的路径。".into());
+        }
     }
-    if path != actual { return Err("文件路径已变化，请刷新目录。".into()); }
     Ok(path)
 }
 
@@ -174,7 +182,7 @@ pub(crate) fn rename_no_replace(_from: &Path, _to: &Path) -> Result<(), String> 
 
 fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResult, String> {
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
-    if !valid_name(&request.name) { return Err("文件名无效或属于保留名称。".into()); }
+    if !lifecycle_name(&request.name) { return Err("文件名无效或属于内部保留名称。".into()); }
     let source = source_path(state, &request.root, &request.id)?;
     let destination = request.target_directory.as_deref()
         .map(|id| move_directory(state, &request.root, id)).transpose()?;
@@ -237,6 +245,9 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResul
         root: destination.as_ref().map(|(root, _)| crate::path_string(root)),
         directory: destination.as_ref().map(|(_, directory)| crate::path_string(directory)),
     };
+    if source_path(state, &request.root, &request.id)? != source || preview(&source)?.revision != request.revision {
+        return Err("原文件在提交前发生变化，请重新预检。".into());
+    }
     rename_no_replace(&source, &target)?;
     if let Some(mut file) = registered {
         file.path = target;
@@ -284,6 +295,13 @@ mod tests {
         let (state, root) = fixture();
         assert!(prepare(&state, source(&root, "../a.md")).is_err());
         assert!(prepare(&state, source(&root, "a.assets/a.md")).is_err());
+        fs::create_dir(root.join(".sm-migration-old.tmp")).unwrap();
+        fs::write(root.join(".sm-migration-old.tmp/document.tmp"),"backup").unwrap();
+        assert!(prepare(&state,source(&root,".sm-migration-old.tmp/document.tmp")).is_err());
+        fs::write(root.join("a.md"),"source").unwrap();
+        let revision=prepare(&state,source(&root,"a.md")).unwrap().revision;
+        assert!(execute(&state,request(&root,"a.md",".sm-migration-new.md",&revision)).is_err());
+        assert!(root.join("a.md").exists());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

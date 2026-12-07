@@ -189,3 +189,16 @@ test('link-only move requires preview and confirmation but same-directory rename
   await f.api.open(root); f.input.value='b.md'; await f.form.onsubmit(event);
   assert.equal(direct.length,1);
 });
+
+test('move confirmation freezes destination across async recovery flush',async()=>{
+  let release;
+  const destination={focus(){}}, calls=[];
+  const f=await fixture(async()=>({name:'a.md',revision:'r',canMove:true}),async req=>{calls.push(req);return {moved:true};},
+    {destination,destinationRow:{},beforeRename:()=>new Promise(resolve=>{release=resolve;})});
+  await f.api.open(root,true); destination.value='first';
+  const pending=f.form.onsubmit(event);
+  await Promise.resolve(); destination.value='other'; release({});
+  await pending; assert.equal(calls.length,0);
+  assert.match(f.error.textContent,/状态已变化/);
+  assert.equal(f.dialog.open,true);
+});

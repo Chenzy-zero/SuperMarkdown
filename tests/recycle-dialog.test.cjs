@@ -26,7 +26,7 @@ function fixture(overrides = {}) {
     window:{workspaceFiles:{
       prepareFileRename:async()=>({key:'a',revision:'rev'}),
       recycleDocument:async req=>{calls.push(['delete',req]);return{id:req.id};},
-      listRecycledDocuments:async()=>({records:[{token:'one',id:'a.md',kind:'rename',successorId:'b.md',createdAt:1}],incomplete:false}),
+      listRecycledDocuments:async()=>({records:[{token:'one',id:'a.md',revision:'rev',bytes:3,kind:'rename',successorId:'b.md',createdAt:1}],incomplete:false}),
       restoreRecycledDocument:async req=>{calls.push(['restore',req]);return{id:'a.md'};},
       ...overrides,
     }},
@@ -57,6 +57,8 @@ test('migration record exposes successor and restores only explicitly selected t
   await f.confirm();
   assert.equal(f.calls[0][0],'restore');
   assert.equal(f.calls[0][1].token,'one');
+  assert.equal(f.calls[0][1].expected.id,'a.md');
+  assert.equal(f.calls[0][1].expected.revision,'rev');
   assert.equal(f.dialog.open,false);
 });
 test('cancelled preflight does not populate a later dialog',async()=>{
@@ -80,4 +82,11 @@ test('delete risk acknowledgement is mandatory and restored record list is not g
   await f.confirm();assert.equal(f.calls.length,1);
   await f.open({root:'C:/root'});assert.equal(f.$('recycle-impact-row').hidden,true);
   assert.equal(f.$('recycle-confirm').disabled,false);
+});
+
+test('restore refuses a token not in the displayed snapshot',async()=>{
+  const f=fixture(); await f.open({root:'C:/root'});
+  f.select.value='unexpected'; f.select.onchange();
+  assert.equal(f.$('recycle-confirm').disabled,true);
+  await f.confirm(); assert.equal(f.calls.length,0);
 });

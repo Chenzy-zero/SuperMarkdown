@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 use crate::{decode_encoding, encode_text, path_key, revision_of, WorkspaceState, MAX_FILE_BYTES};
-use crate::file_rename::{redirected, rename_no_replace, source_path, valid_name, move_directory, simple_move_content};
+use crate::file_rename::{redirected, rename_no_replace, source_path, lifecycle_name, move_directory, simple_move_content};
 use crate::image_assets::{detect_image, managed_filename, MAX_IMAGE_BYTES, SEGMENT_ESCAPES};
 
 const MAX_IMAGES: usize = 128;
@@ -213,7 +213,7 @@ fn rewrite(content: &str, old: &str, new: &str) -> Result<(String, BTreeSet<Stri
 }
 
 fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, String> {
-    if !valid_name(&request.name) { return Err("目标文件名无效。".into()); }
+    if !lifecycle_name(&request.name) { return Err("目标文件名无效。".into()); }
     let opened = state.opened_files.lock().map_err(|_| "文档状态不可用。")?;
     let doc = opened.get(&request.document_key).cloned();
     let source = match (&request.root, &request.id, request.registered) {
@@ -229,6 +229,10 @@ fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, Stri
         _ => return Err("图片迁移授权参数不完整。".into()),
     };
     safe_existing(&source, false)?;
+    if source.components().any(|part| {
+        let lower=part.as_os_str().to_string_lossy().to_ascii_lowercase();
+        lower == ".git" || lower.starts_with(".sm-")
+    }) { return Err("不允许迁移内部管理或暂存目录中的文档。".into()); }
     if request.rename && fs::metadata(&source).map_err(|e| e.to_string())?.permissions().readonly() {
         return Err("原文档为只读文件，不能重命名。".into());
     }
@@ -433,10 +437,18 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
             let original = bounded_read(&p.source, MAX_FILE_BYTES as usize)?;
             if revision_of(&original) != request.revision { return Err("原文档发生变化。".into()); }
             let kind = if p.destination.is_some() { crate::recycle::RecoveryKind::Move } else { crate::recycle::RecoveryKind::Rename };
-            let (_, backup) = crate::recycle::prepare_backup(&recovery_root, &source_id, &original, kind, Some(successor_id))?;
+            let (record, backup) = crate::recycle::prepare_backup(&recovery_root, &source_id, &original, kind, Some(successor_id))?;
             let backup_path = crate::path_string(&backup);
             if revision_of(&bounded_read(&p.source, MAX_FILE_BYTES as usize)?) != request.revision {
                 return Err("原文档在写入备份记录后发生变化。".into());
+            }
+            if let (Some(root),Some(id))=(&request.root,&request.id) {
+                if source_path(state,root,id)? != p.source { return Err("原文档路径已变化。".into()); }
+            }
+            crate::recycle::verify_prepared_backup(&recovery_root,&record,&backup)?;
+            // Recheck successor after journaling as well as before it.
+            if bounded_read(&p.target, MAX_FILE_BYTES as usize)? != p.bytes {
+                return Err("新文档在备份记录写入后发生变化。".into());
             }
             rename_no_replace(&p.source, &backup)?;
             // No fallible filesystem operation after retiring the original.
@@ -576,7 +588,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind, crate::recycle::RecoveryKind::Rename);
         crate::recycle::restore(&state, crate::recycle::RestoreRequest {
-            root: crate::path_string(&root), token: records[0].token.clone(), open_keys: vec![],
+            root: crate::path_string(&root), token: records[0].token.clone(), expected: records[0].clone(), open_keys: vec![],
         }).unwrap();
         assert_eq!(fs::read(root.join("a.md")).unwrap(), original);
         assert!(root.join("新 名.md").exists());
@@ -713,7 +725,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind, crate::recycle::RecoveryKind::Move);
         crate::recycle::restore(&state, crate::recycle::RestoreRequest {
-            root: crate::path_string(&root), token: records[0].token.clone(), open_keys: vec![],
+            root: crate::path_string(&root), token: records[0].token.clone(), expected: records[0].clone(), open_keys: vec![],
         }).unwrap();
         assert_eq!(fs::read(root.join("a.md")).unwrap(), original);
         assert!(root.join("中文/a.md").exists());

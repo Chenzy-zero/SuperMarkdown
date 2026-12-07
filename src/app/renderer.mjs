@@ -1390,7 +1390,7 @@ recycleDialog.addEventListener('cancel', event => { if (recycleBusy) event.preve
 $('recycle-cancel').onclick = () => { if (!recycleBusy) recycleDialog.close(); };
 const recycleCanConfirm = () => recycleDialog.open && !recycleBusy && Boolean(recycleSession && (recycleSession.id
   ? recycleSession.preview && recycleSession.impactReady && (!recycleSession.requiresAck || recycleImpactAck.checked)
-  : recycleSelect.value));
+  : recycleSession.records?.has(recycleSelect.value)));
 recycleSelect.onchange = recycleImpactAck.onchange = () => { recycleConfirm.disabled = !recycleCanConfirm(); };
 async function openRecycle(source) {
   if (!source.root || !canRenameFiles() || document.querySelector('dialog[open]')) throw new Error('请先完成当前文件操作。');
@@ -1421,6 +1421,7 @@ async function openRecycle(source) {
     } else {
       const result = unwrap(await window.workspaceFiles.listRecycledDocuments(source.root));
       if (!recycleDialog.open || recycleSession !== session) return;
+      session.records = new Map(result.records.map(record => [record.token, {...record}]));
       for (const record of result.records) {
         const option = document.createElement('option');
         option.value = record.token;
@@ -1437,17 +1438,19 @@ recycleConfirm.onclick = async () => {
   const session = recycleSession;
   if (!session || recycleConfirm.disabled || !recycleCanConfirm()) return;
   const token = recycleSelect.value;
-  if (!session.id && !token) return;
+  const expected = session.records?.get(token);
+  if (!session.id && !expected) return;
   recycleBusy = true; recycleConfirm.disabled = true; recycleSelect.disabled = true; recycleImpactAck.disabled = true; $('recycle-cancel').disabled = true;
   try {
     if (!canRenameFiles()) throw new Error('文件状态已变化。');
     await flushRecovery();
     if (!canRenameFiles()) throw new Error('文件状态已变化。');
+    if (!recycleDialog.open || recycleSession !== session) throw new Error('操作已取消，请重新确认。');
     const openKeys = recycleOpenKeys();
     if (session.id && openKeys.includes(session.preview.key)) throw new Error('请先关闭该文件的标签页。');
     const record = session.id
       ? unwrap(await window.workspaceFiles.recycleDocument({root:session.root,id:session.id,revision:session.preview.revision,openKeys}))
-      : unwrap(await window.workspaceFiles.restoreRecycledDocument({root:session.root,token,openKeys}));
+      : unwrap(await window.workspaceFiles.restoreRecycledDocument({root:session.root,token,expected,openKeys}));
     // The native operation has committed; never offer a second confirmation
     // for the same record even if the directory refresh fails.
     try { if (rootFolder?.path === session.root) await refreshFolder(); }

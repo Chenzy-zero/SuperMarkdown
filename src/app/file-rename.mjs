@@ -32,7 +32,7 @@ export function applyRenamedIdentity(item, result, secondary) {
 export function bindFileRename({ dialog, form, input, error, cancel, title, destination, destinationRow, prepare, rename, canStart, beforeRename = async () => ({}), previewAssets, renameAssets, inspectImpact, impactReport, impactAck, impactRow, onSuccess }) {
   const submit = form.querySelector('[type="submit"]');
   let session = null, busy = false;
-  const enable = value => { input.disabled = !value || Boolean(session?.move); submit.disabled = !value || Boolean(inspectImpact && (!session?.impactReady || (session?.requiresAck && !impactAck?.checked))); if (destination) destination.disabled = !value || !session?.move; };
+  const enable = value => { if (impactAck) impactAck.disabled = !value; input.disabled = !value || Boolean(session?.move); submit.disabled = !value || Boolean(inspectImpact && (!session?.impactReady || (session?.requiresAck && !impactAck?.checked))); if (destination) destination.disabled = !value || !session?.move; };
   const needsPlan = active => Boolean(active?.preview?.requiresAssets || (active?.move && active?.preview?.requiresLinkRewrite));
   const resetPlan = () => { if (session) session.plan = null; submit.textContent = needsPlan(session) ? '预览迁移方案' : session?.move ? '确认移动' : '确认重命名'; };
   input.oninput = () => { resetPlan(); error.textContent = ''; };
@@ -44,20 +44,27 @@ export function bindFileRename({ dialog, form, input, error, cancel, title, dest
   form.onsubmit = async event => {
     event.preventDefault();
     const active = session;
-    if (busy || !active?.revision || !dialog.open || (inspectImpact && (!active.impactReady || (active.requiresAck && !impactAck?.checked)))) return;
+    if (busy || !active?.ready || !active.revision || !dialog.open || (inspectImpact && (!active.impactReady || (active.requiresAck && !impactAck?.checked)))) return;
     const name = input.value;
+    const targetDirectory = active.move ? (destination.value === '.' ? '' : destination.value) : undefined;
     busy = true; enable(false); cancel.disabled = true; error.textContent = '';
     try {
       const extra = await beforeRename(active.preview);
+      if (!dialog.open || session !== active || input.value !== name ||
+        (active.move && (destination.value === '.' ? '' : destination.value) !== targetDirectory) ||
+        (active.requiresAck && !impactAck?.checked)) throw new Error('操作或确认状态已变化，请重新预览。');
       const request = { ...active.source, name, revision: active.revision, ...extra };
-      if (active.move) request.targetDirectory = destination.value === '.' ? '' : destination.value;
+      if (active.move) request.targetDirectory = targetDirectory;
       if (active.move && !active.preview.canMove && !needsPlan(active)) throw new Error('此文档暂不支持跨目录移动。');
       let result;
       if (needsPlan(active)) {
         if (!previewAssets || !renameAssets) throw new Error('当前宿主不支持安全迁移。');
         const assetRequest = { ...request, documentKey: active.preview.key, registered: active.preview.registered, rename: true };
         if (!active.plan || active.plan.name !== name || (active.move && active.plan.targetDirectory !== request.targetDirectory)) {
-          active.plan = await previewAssets(assetRequest);
+          const plan = await previewAssets(assetRequest);
+          if (!dialog.open || session !== active || input.value !== name ||
+            (active.move && (destination.value === '.' ? '' : destination.value) !== targetDirectory)) return;
+          active.plan = plan;
           error.textContent = (active.move ? '目标目录：' + (request.targetDirectory || '.') + '；' : '') + (active.plan.folder ? '新资源目录：' + active.plan.folder + '；' : '') + '图片 ' + active.plan.images + ' 张；图片引用 ' + active.plan.references + ' 处；普通链接 ' + (active.plan.linkReferences || 0) + ' 处。旧文档备份，旧图片保留；打开文档的撤销历史重新开始。其他文档链接不会自动修复。';
           submit.textContent = active.move ? '确认移动并备份' : '确认重命名并备份';
           return;
@@ -103,6 +110,7 @@ export function bindFileRename({ dialog, form, input, error, cancel, title, dest
           if (impactReport) impactReport.textContent = impact.text;
           if (impactRow) impactRow.hidden = !impact.requiresAck;
         }
+        active.ready = true;
         enable(true); if (move) destination.focus(); else { input.focus(); input.select(); }
       } catch (failure) {
         if (dialog.open && session === active) error.textContent = failure.message || String(failure);

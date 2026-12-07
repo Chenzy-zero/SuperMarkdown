@@ -28,10 +28,11 @@ pub(crate) struct DeleteRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RestoreRequest {
     pub(crate) root: String, pub(crate) token: String,
+    pub(crate) expected: Record,
     #[serde(default)]
     pub(crate) open_keys: Vec<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Record {
     pub(crate) token: String, id: String, revision: String, bytes: usize,
@@ -158,6 +159,17 @@ pub(crate) fn prepare_backup(root: &Path, id: &str, bytes: &[u8], kind: Recovery
     directory(&entry)?;
     Ok((record, entry.join("document")))
 }
+// Confirm the exact prepared journal and its unused destination just before
+// retiring a document. Caller holds file_identity; filesystem races remain.
+pub(crate) fn verify_prepared_backup(root: &Path, record: &Record, stored: &Path) -> Result<(), String> {
+    directory(root)?;
+    let folder = recycle_folder(root, false)?.ok_or("回收目录不存在。")?;
+    let entry = folder.join(&record.token);
+    if stored != entry.join("document") || record_at(&entry, &record.token)? != *record {
+        return Err("备份记录在操作期间发生变化，保留原文件。".into());
+    }
+    absent(stored)
+}
 // Read-only backup inventory. The caller holds file_identity. A token
 // cannot be used to read an arbitrary file or an unverified backup.
 pub(crate) fn audit_backup_tokens(root: &Path, limit: usize) -> Result<(Vec<String>, bool), String> {
@@ -212,6 +224,7 @@ fn delete(state: &WorkspaceState, request: DeleteRequest) -> Result<Record, Stri
         || revision_of(&read_file(&source, MAX_FILE_BYTES)?) != record.revision {
         return Err("文件在回收前发生变化；原文件保留。".into());
     }
+    verify_prepared_backup(&root, &record, &stored)?;
     rename_no_replace(&source, &stored).map_err(|e| format!("移入回收站失败，原文件保留：{e}"))?;
     opened.remove(&key);
     Ok(record)
@@ -252,6 +265,9 @@ pub(crate) fn restore(state: &WorkspaceState, request: RestoreRequest) -> Result
     let folder = recycle_folder(&root, false)?.ok_or("回收站不存在。")?;
     let entry = folder.join(&request.token);
     let record = record_at(&entry, &request.token)?;
+    if record != request.expected {
+        return Err("回收记录已变化，请关闭并重新打开回收站确认。".into());
+    }
     let (parent, name) = record.id.rsplit_once('/').unwrap_or(("", &record.id));
     let (_, destination) = move_directory(state, &request.root, parent)?;
     let target = destination.join(name);
@@ -269,6 +285,10 @@ pub(crate) fn restore(state: &WorkspaceState, request: RestoreRequest) -> Result
     directory(&entry)?;
     if move_directory(state, &request.root, parent)?.1 != destination {
         return Err("目标目录已变化。".into());
+    }
+    directory(&folder)?;
+    if record_at(&entry, &request.token)? != record || read_file(&stored, MAX_FILE_BYTES)? != bytes {
+        return Err("回收记录或文档在恢复前发生变化，保留回收数据。".into());
     }
     rename_no_replace(&stored, &target)?;
     // Metadata intentionally remains; never recursively clean recovery data.
@@ -323,6 +343,24 @@ mod tests {
         assert!(list_records(&state,&path_string(&root)).unwrap().records.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn prepared_backup_rejects_changed_record_or_occupied_destination() {
+        let root = std::env::temp_dir().join(format!("sm-recycle-prepare-{}",Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let (record,stored)=prepare_backup(&root,"a.md",b"original",RecoveryKind::Delete,None).unwrap();
+        assert!(verify_prepared_backup(&root,&record,&stored).is_ok());
+        let mut changed=record.clone();
+        changed.id="other.md".into();
+        let json=stored.with_file_name("record.json");
+        fs::write(&json,serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(verify_prepared_backup(&root,&record,&stored).is_err());
+        fs::write(&json,serde_json::to_vec(&record).unwrap()).unwrap();
+        fs::write(&stored,b"existing").unwrap();
+        assert!(verify_prepared_backup(&root,&record,&stored).is_err());
+        assert_eq!(fs::read(&stored).unwrap(),b"existing");
+        fs::remove_dir_all(root).unwrap();
+    }
     #[cfg(windows)]
     #[test]
     fn roundtrip_keeps_bytes_assets_and_refuses_conflicts() {
@@ -345,7 +383,19 @@ mod tests {
         let stored = root.join(FOLDER).join(&record.token).join("document");
         assert!(crate::read_absolute(&state,&stored,Some(&root),None).is_err());
         assert!(crate::resolve_path(&state,&format!("{FOLDER}/{}/record.json",record.token),&path_string(&root)).is_err());
-        let restore_req = || RestoreRequest{root:path_string(&root),token:record.token.clone(),open_keys:vec![]};
+        let restore_req = || RestoreRequest{root:path_string(&root),token:record.token.clone(),expected:record.clone(),open_keys:vec![]};
+        let json = stored.with_file_name("record.json");
+        let mut altered = record.clone();
+        altered.id = "different.md".into();
+        fs::write(&json, serde_json::to_vec(&altered).unwrap()).unwrap();
+        assert!(restore(&state,restore_req()).is_err());
+        assert!(!root.join("different.md").exists() && stored.exists());
+        fs::write(&json, serde_json::to_vec(&record).unwrap()).unwrap();
+        let tampered = vec![b'x'; content.len()];
+        fs::write(&stored,&tampered).unwrap();
+        assert!(restore(&state,restore_req()).is_err());
+        assert!(stored.exists() && !root.join("a.md").exists());
+        fs::write(&stored,content).unwrap();
         fs::write(root.join("a.md"), b"collision").unwrap();
         assert!(restore(&state,restore_req()).is_err());
         assert_eq!(fs::read(root.join("a.md")).unwrap(),b"collision");
