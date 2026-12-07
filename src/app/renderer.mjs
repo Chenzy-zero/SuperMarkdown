@@ -1529,7 +1529,11 @@ const assetMigration = bindAssetMigration({
       updateUI();
     }
     if (rootFolder) await refreshFolder();
-    $('status').textContent = '已重命名 · ' + target.path + ' · 原文备份：' + target.backupPath;
+    const message = '已重命名 · ' + target.path + ' · 原文备份：' + target.backupPath;
+    $('status').textContent = message;
+    // Keep a copyable record even if a later editor-state refresh updates
+    // the transient status bar. The actual backup also remains on disk.
+    $('status').title = message;
   },
 });
 function migrateCurrentAssets(rename = false) {

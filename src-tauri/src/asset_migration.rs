@@ -273,6 +273,9 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
             if revision_of(&bounded_read(&p.source, MAX_FILE_BYTES as usize)?) != request.revision {
                 return Err("原文档发布期间发生变化。".into());
             }
+            if fs::metadata(&p.source).map_err(|e| e.to_string())?.permissions().readonly() {
+                return Err("原文档已变为只读文件。".into());
+            }
             let mut opened = state.opened_files.lock().map_err(|_| "文件状态不可用。")?;
             let mut doc = opened.get(&request.document_key).cloned().ok_or("原文档身份已失效。")?;
             if doc.path != p.source || opened.contains_key(&outcome.key) {
@@ -414,6 +417,35 @@ mod tests {
             assert!(!opened.contains_key(&old_key));
             assert_eq!(opened.get(&outcome.key).unwrap().path, root.join("新 名.md"));
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn locked_original_degrades_to_copy_without_changing_open_identity() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (state, root, mut request) = fixture();
+        let old_key = request.document_key.clone();
+        let original = fs::read(root.join("a.md")).unwrap();
+        request.rename = true;
+        request.plan_id = Some(plan(&state, &request).unwrap().preview.plan_id);
+        // Allow other readers/writers but deny FILE_SHARE_DELETE, which
+        // prevents MoveFileExW from retiring the old document.
+        let lock = OpenOptions::new().read(true).share_mode(0x1 | 0x2)
+            .open(root.join("a.md")).unwrap();
+        let result = execute(&state, request).unwrap();
+        assert!(!result.renamed);
+        assert!(result.warning.is_some());
+        assert!(result.backup_path.is_none());
+        assert_eq!(fs::read(root.join("a.md")).unwrap(), original);
+        assert!(root.join("新 名.md").exists());
+        assert!(root.join("a.assets").join(IMAGE).exists());
+        assert!(root.join("新 名.assets").join(IMAGE).exists());
+        {
+            let opened = state.opened_files.lock().unwrap();
+            assert_eq!(opened.get(&old_key).unwrap().path, root.join("a.md"));
+            assert!(!opened.contains_key(&result.key));
+        }
+        drop(lock);
         fs::remove_dir_all(root).unwrap();
     }
     #[cfg(windows)]
