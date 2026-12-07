@@ -1538,7 +1538,7 @@ async function applyAssetMigrationOutcome(target) {
       updateUI();
     }
     if (rootFolder) await refreshFolder();
-    const message = '已重命名 · ' + target.path + ' · 原文备份：' + target.backupPath;
+    const message = (target.moved ? '已移动 · ' : '已重命名 · ') + target.path + ' · 原文备份：' + target.backupPath;
     $('status').textContent = message;
     // Keep a copyable record even if a later editor-state refresh updates
     // the transient status bar. The actual backup also remains on disk.

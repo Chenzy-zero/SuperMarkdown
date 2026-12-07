@@ -1,4 +1,4 @@
-//! Copy-first migration and recoverable same-directory rename.
+//! Copy-first migration and recoverable rename or same-workspace move.
 //! Only standalone app-generated image lines in an unambiguous source subset
 //! can be rewritten. All other content is retained byte-for-byte on roundtrip.
 use std::{collections::BTreeSet, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}};
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 use crate::{decode_encoding, encode_text, path_key, revision_of, WorkspaceState, MAX_FILE_BYTES};
-use crate::file_rename::{redirected, rename_no_replace, source_path, valid_name};
+use crate::file_rename::{redirected, rename_no_replace, source_path, valid_name, move_directory, simple_move_content};
 use crate::image_assets::{detect_image, managed_filename, MAX_IMAGE_BYTES, SEGMENT_ESCAPES};
 
 const MAX_IMAGES: usize = 128;
@@ -27,6 +27,7 @@ pub(crate) struct MigrationRequest {
     root: Option<String>,
     id: Option<String>,
     registered: Option<bool>,
+    target_directory: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,6 +39,7 @@ pub(crate) struct MigrationPreview {
     references: usize,
     bytes: usize,
     plan_id: String,
+    target_directory: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,6 +54,10 @@ pub(crate) struct MigrationOutcome {
     content: String,
     backup_path: Option<String>,
     warning: Option<String>,
+    moved: bool,
+    id: Option<String>,
+    root: Option<String>,
+    directory: Option<String>,
 }
 
 struct Plan {
@@ -62,6 +68,7 @@ struct Plan {
     bytes: Vec<u8>,
     content: String,
     registered: bool,
+    destination: Option<(PathBuf, PathBuf)>,
     images: Vec<(String, Vec<u8>)>,
     preview: MigrationPreview,
 }
@@ -97,7 +104,7 @@ fn encoded_folder(folder: &str) -> String {
     utf8_percent_encode(folder, SEGMENT_ESCAPES).to_string()
 }
 
-fn rewrite(content: &str, old: &str, new: &str) -> Result<(String, BTreeSet<String>, usize), String> {
+fn rewrite_for_move(content: &str, old: &str, new: &str, moving: bool) -> Result<(String, BTreeSet<String>, usize), String> {
     // Refuse contexts which can turn a standalone line into literal text
     // (fences, multiline inline code, HTML blocks, entities, YAML front matter).
     // This is intentionally a small supported subset, not a Markdown parser.
@@ -127,12 +134,20 @@ fn rewrite(content: &str, old: &str, new: &str) -> Result<(String, BTreeSet<Stri
             if decoded.to_ascii_lowercase().contains(".assets") || line.to_ascii_lowercase().contains(".assets") {
                 return Err("存在非标准托管图片引用或资源路径文字，拒绝自动改写。".into());
             }
+            if moving && !simple_move_content(Path::new("document.md"), line) {
+                return Err("文档含其他相对链接或疑似路径依赖，当前不支持跨目录迁移。".into());
+            }
             result.push_str(line);
         }
         result.push_str(ending);
     }
     if names.is_empty() { return Err("未找到可安全迁移的标准插图引用。".into()); }
     Ok((result, names, references))
+}
+
+#[cfg(test)]
+fn rewrite(content: &str, old: &str, new: &str) -> Result<(String, BTreeSet<String>, usize), String> {
+    rewrite_for_move(content, old, new, false)
 }
 
 fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, String> {
@@ -161,7 +176,22 @@ fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, Stri
     if !matches!(ext.as_str(), "md" | "markdown" | "mdown" | "mkd") {
         return Err("仅支持 Markdown 文件。".into());
     }
-    let target = parent.join(&request.name);
+    let destination = match (&request.target_directory, &request.root, &request.id, request.registered) {
+        (None, _, _, _) => None,
+        (Some(id), Some(root), Some(_), Some(_)) if request.rename => {
+            let checked = move_directory(state, root, id)?;
+            if checked.1.as_path() == parent {
+                return Err("目标目录与原目录相同。".into());
+            }
+            if source.file_name().and_then(|n| n.to_str()) != Some(request.name.as_str()) {
+                return Err("移动操作保留原文件名。".into());
+            }
+            Some(checked)
+        }
+        _ => return Err("跨目录迁移必须提供授权工作区、源路径及登记状态。".into()),
+    };
+    let target_parent = destination.as_ref().map(|(_, dir)| dir.as_path()).unwrap_or(parent);
+    let target = target_parent.join(&request.name);
     if target.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase() != ext {
         return Err("请保留 Markdown 原扩展名。".into());
     }
@@ -173,11 +203,11 @@ fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, Stri
     absent(&target)?;
     let old = folder_name(&source)?;
     let new = folder_name(&target)?;
-    if old.to_lowercase() == new.to_lowercase() || new.contains(['&', '\x60', '~']) {
+    if (destination.is_none() && old.to_lowercase() == new.to_lowercase()) || new.contains(['&', '\x60', '~']) {
         return Err("目标资源目录名与原目录冲突或不适合自动迁移。".into());
     }
     let source_folder = parent.join(&old);
-    let target_folder = parent.join(&new);
+    let target_folder = target_parent.join(&new);
     safe_existing(&source_folder, true)?;
     absent(&target_folder)?;
     let original = bounded_read(&source, MAX_FILE_BYTES as usize)?;
@@ -189,7 +219,7 @@ fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, Stri
     if encode_text(&content, &encoding, bom)? != original {
         return Err("原编码无法无损往返，拒绝迁移。".into());
     }
-    let (rewritten, names, references) = rewrite(&content, &old, &new)?;
+    let (rewritten, names, references) = rewrite_for_move(&content, &old, &new, destination.is_some())?;
     let bytes = encode_text(&rewritten, &encoding, bom)?;
     if bytes.len() > MAX_FILE_BYTES as usize { return Err("新文档超过大小限制。".into()); }
     let mut images = Vec::new();
@@ -209,12 +239,12 @@ fn plan(state: &WorkspaceState, request: &MigrationRequest) -> Result<Plan, Stri
     // byte digest. Confirmation recomputes the plan under the identity lock.
     let fingerprint = serde_json::json!({
         "source": crate::path_string(&source), "target": crate::path_string(&target),
-        "revision": request.revision, "newRevision": revision_of(&bytes), "rename": request.rename, "registered": doc.is_some(),
+        "revision": request.revision, "newRevision": revision_of(&bytes), "rename": request.rename, "registered": doc.is_some(), "targetDirectory": request.target_directory, "root": request.root,
         "images": images.iter().map(|(n,b)| (n, revision_of(b))).collect::<Vec<_>>(),
     });
     let preview = MigrationPreview { name: request.name.clone(), folder: new, images: images.len(),
-        references, bytes: total, plan_id: revision_of(fingerprint.to_string().as_bytes()) };
-    Ok(Plan { source, source_folder, target, target_folder, bytes, content: rewritten, registered: doc.is_some(), images, preview })
+        references, bytes: total, plan_id: revision_of(fingerprint.to_string().as_bytes()), target_directory: request.target_directory.clone() };
+    Ok(Plan { source, source_folder, target, target_folder, bytes, content: rewritten, registered: doc.is_some(), destination, images, preview })
 }
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| e.to_string())?;
@@ -272,6 +302,7 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
             old_key: request.document_key.clone(), key: path_key(&p.target),
             name: request.name.clone(), revision: revision_of(&p.bytes),
             content: String::new(), backup_path: None, warning: None,
+            moved: false, id: None, root: None, directory: None,
         };
         if !request.rename {
             let _ = fs::remove_dir(&staging);
@@ -302,6 +333,12 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
                 return Err("原文档或目标身份已变化。".into());
             }
             let content = p.content.clone();
+            // Construct new identity metadata before retiring the original.
+            let moved_identity = p.destination.as_ref().map(|(root, dir)| {
+                let id = p.target.strip_prefix(root).map_err(|_| "目标超出工作区。")?
+                    .to_string_lossy().replace('\\', "/");
+                Ok::<_, String>((id, crate::path_string(root), crate::path_string(dir)))
+            }).transpose()?;
             // The original is retained under a unique sibling directory.
             // Its relative links are restored by moving it back to its
             // original location. Never delete the original or its assets.
@@ -313,8 +350,15 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
             // No fallible filesystem operation after retiring the original.
             if let Some(mut doc) = doc {
                 doc.path = p.target.clone();
+                if let Some((root, _)) = &p.destination { doc.root = root.clone(); }
                 opened.remove(&request.document_key);
                 opened.insert(outcome.key.clone(), doc);
+            }
+            if let Some((id, root, directory)) = moved_identity {
+                outcome.moved = true;
+                outcome.id = Some(id);
+                outcome.root = Some(root);
+                outcome.directory = Some(directory);
             }
             outcome.content = content;
             outcome.renamed = true;
@@ -370,7 +414,7 @@ mod tests {
         fs::write(root.join("a.md"), format!("\u{feff}# 中文\r\n\r\n![图片](a.assets/{IMAGE})\r\n")).unwrap();
         let state = WorkspaceState::default();
         let file = read_absolute(&state, &root.join("a.md"), Some(&root), Some("utf-8")).unwrap();
-        let request = MigrationRequest { document_key: file.key, revision: file.revision, name: "新 名.md".into(), open_keys: vec![], plan_id: None, rename: false, root: None, id: None, registered: None };
+        let request = MigrationRequest { document_key: file.key, revision: file.revision, name: "新 名.md".into(), open_keys: vec![], plan_id: None, rename: false, root: None, id: None, registered: None, target_directory: None };
         (state, root, request)
     }
     #[test]
@@ -460,6 +504,64 @@ mod tests {
         assert!(state.opened_files.lock().unwrap().is_empty());
         assert!(root.join("新 名.md").exists());
         assert!(!root.join("a.md").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn asset_move_plan_binds_directory_and_rejects_other_links() {
+        let (state, root, mut request) = fixture();
+        crate::add_known_root(&state, &root).unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::create_dir(root.join("other")).unwrap();
+        request.rename = true;
+        request.name = "a.md".into();
+        request.root = Some(crate::path_string(&root));
+        request.id = Some("a.md".into());
+        request.registered = Some(true);
+        request.target_directory = Some("sub".into());
+        let first = plan(&state, &request).unwrap();
+        assert_eq!(first.bytes, fs::read(root.join("a.md")).unwrap());
+        assert_eq!(first.target_folder, root.join("sub/a.assets"));
+        assert!(!first.target.exists());
+        request.target_directory = Some("other".into());
+        assert_ne!(first.preview.plan_id, plan(&state, &request).unwrap().preview.plan_id);
+        request.target_directory = Some("../outside".into());
+        assert!(plan(&state, &request).is_err());
+        request.target_directory = Some("".into());
+        assert!(plan(&state, &request).is_err());
+        request.target_directory = Some("sub".into());
+        fs::create_dir(root.join("sub/a.assets")).unwrap();
+        assert!(plan(&state, &request).is_err());
+        fs::remove_dir(root.join("sub/a.assets")).unwrap();
+        assert!(rewrite_for_move(&format!("[link](../b.md)\n![图片](a.assets/{IMAGE})"), "a.assets", "a.assets", true).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn asset_move_preserves_bytes_and_updates_identity_and_backup() {
+        let (state, root, mut request) = fixture();
+        crate::add_known_root(&state, &root).unwrap();
+        fs::create_dir(root.join("中文")).unwrap();
+        let original = fs::read(root.join("a.md")).unwrap();
+        let old_key = request.document_key.clone();
+        request.rename = true;
+        request.name = "a.md".into();
+        request.root = Some(crate::path_string(&root));
+        request.id = Some("a.md".into());
+        request.registered = Some(true);
+        request.target_directory = Some("中文".into());
+        request.plan_id = Some(plan(&state, &request).unwrap().preview.plan_id);
+        let result = execute(&state, request).unwrap();
+        assert!(result.renamed && result.moved);
+        assert_eq!(result.id.as_deref(), Some("中文/a.md"));
+        assert_eq!(fs::read(root.join("中文/a.md")).unwrap(), original);
+        assert_eq!(fs::read(result.backup_path.unwrap()).unwrap(), original);
+        assert_eq!(fs::read(root.join("中文/a.assets").join(IMAGE)).unwrap(), fs::read(root.join("a.assets").join(IMAGE)).unwrap());
+        assert!(!root.join("a.md").exists());
+        let opened = state.opened_files.lock().unwrap();
+        assert!(!opened.contains_key(&old_key));
+        assert_eq!(opened.get(&result.key).unwrap().path, root.join("中文/a.md"));
+        assert_eq!(opened.get(&result.key).unwrap().root, root);
+        drop(opened);
         fs::remove_dir_all(root).unwrap();
     }
     #[cfg(windows)]

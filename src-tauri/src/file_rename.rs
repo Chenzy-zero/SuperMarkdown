@@ -95,7 +95,7 @@ pub(crate) fn source_path(state: &WorkspaceState, root: &str, id: &str) -> Resul
 // Deliberately conservative first move slice: Markdown without link/image/
 // HTML/extension/escape syntax or path-like text; ordinary .txt only otherwise.
 // This does not prove that other documents do not refer to the source.
-fn simple_move_content(path: &Path, content: &str) -> bool {
+pub(crate) fn simple_move_content(path: &Path, content: &str) -> bool {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     (markdown(path) || ext == "txt") &&
         !content.contains(['[', ']', '<', '>', '/', '\\', '%', '&', ':', '(', ')', '\x60', '$', '@', '!']) &&
@@ -105,7 +105,7 @@ fn simple_move_content(path: &Path, content: &str) -> bool {
         })
 }
 
-fn move_directory(state: &WorkspaceState, root: &str, id: &str) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn move_directory(state: &WorkspaceState, root: &str, id: &str) -> Result<(PathBuf, PathBuf), String> {
     if id.split('/').any(|s| {
         let lower = s.to_ascii_lowercase();
         lower == ".git" || lower.starts_with(".sm-")

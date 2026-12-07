@@ -121,7 +121,7 @@ test('move uses a root-relative destination and retains filename', async () => {
   assert.deepEqual(calls,[{...root,name:'a.md',revision:'r',targetDirectory:''}]);
 });
 test('move refuses documents with path dependencies before execution', async () => {
-  const f = await fixture(async () => ({name:'a.md',revision:'r',canMove:false,requiresAssets:true}),
+  const f = await fixture(async () => ({name:'a.md',revision:'r',canMove:false,requiresAssets:false}),
     async () => assert.fail('unsafe move'), {destination:{focus(){}},destinationRow:{}});
   await f.api.open(root,true);
   assert.equal(f.submit.disabled,true);
@@ -135,4 +135,22 @@ test('moved identity adopts target root and directory while retaining history', 
   applyRenamedIdentity(item,{key:'b',name:'a.md',path:'C:/root/sub/a.md',id:'sub/a.md',root:'C:/root',directory:'C:/root/sub',revision:'r',moved:true});
   assert.equal(item.history,history); assert.equal(item.file.id,'sub/a.md');
   assert.equal(item.file.root,'C:/root'); assert.equal(item.file.directory,'C:/root/sub');
+});
+
+test('asset move requires destination-specific preview and never falls back to plain move', async () => {
+  const previews=[], commits=[], destination={focus(){}};
+  const f=await fixture(async()=>({name:'a.md',revision:'r',key:'a',registered:true,canMove:false,requiresAssets:true}),
+    async()=>assert.fail('plain move forbidden'), {destination,destinationRow:{},
+      previewAssets:async req=>{previews.push(req);return {name:req.name,targetDirectory:req.targetDirectory,folder:'a.assets',images:1,references:1,planId:'p'+previews.length};},
+      renameAssets:async req=>{commits.push(req);return {renamed:true,moved:true};}});
+  await f.api.open(root,true);
+  destination.value='sub';
+  await f.form.onsubmit(event);
+  assert.equal(previews.length,1); assert.equal(commits.length,0);
+  destination.value='other'; destination.oninput();
+  await f.form.onsubmit(event);
+  assert.equal(previews.length,2); assert.equal(commits.length,0);
+  await f.form.onsubmit(event);
+  assert.equal(commits.length,1); assert.equal(commits[0].targetDirectory,'other');
+  assert.equal(commits[0].planId,'p2'); assert.equal(commits[0].name,'a.md');
 });
