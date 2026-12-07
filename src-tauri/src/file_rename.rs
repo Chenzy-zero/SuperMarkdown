@@ -245,9 +245,12 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResul
         root: destination.as_ref().map(|(root, _)| crate::path_string(root)),
         directory: destination.as_ref().map(|(_, directory)| crate::path_string(directory)),
     };
-    if source_path(state, &request.root, &request.id)? != source || preview(&source)?.revision != request.revision {
-        return Err("原文件在提交前发生变化，请重新预检。".into());
+    let final_preview = preview(&source)?;
+    if source_path(state, &request.root, &request.id)? != source || final_preview.revision != result.revision
+        || final_preview.requires_assets || (destination.is_some() && !final_preview.can_move) {
+        return Err("原文件或资源状态在提交前发生变化，请重新预检。".into());
     }
+    reject_asset_folder(&target)?;
     rename_no_replace(&source, &target)?;
     if let Some(mut file) = registered {
         file.path = target;
