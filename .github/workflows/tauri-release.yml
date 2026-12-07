@@ -58,6 +58,7 @@ jobs:
           $stableName = "SuperMarkdown-$version-windows-x64-setup.exe"
           Rename-Item -LiteralPath $installer.FullName -NewName $stableName
           $installer = Get-Item -LiteralPath (Join-Path $installer.DirectoryName $stableName)
+          Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path $env:GITHUB_WORKSPACE $stableName)
           $digest = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$digest  $($installer.Name)" | Set-Content -Path "SHA256SUMS.txt" -Encoding utf8
           @"

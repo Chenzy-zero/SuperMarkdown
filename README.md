@@ -1,6 +1,6 @@
 # SuperMarkdown
 
-面向 Windows 的 Markdown 可视编辑器。应用源码位于 `src/app/`，目前正式发布版本为 **0.5.0（Tauri 2）**。
+面向 Windows 的 Markdown 可视编辑器。应用源码位于 `src/app/`，目前最新发布为 **0.6.0 体验版（Tauri 2）**，稳定版为 0.5.0。
 
 当前已完成新建、打开、编辑、保存、另存为、关闭保护及未保存草稿恢复的文件操作闭环，并逐步实现了本地图片资源、查找替换与无损编辑保护。更完整的 Markdown 表格键盘操作、复杂选区和 Windows 输入法兼容性仍需实机验收。
 
@@ -16,6 +16,7 @@
 - [0.3.1 正文缩放与主题调整](docs/releases/0.3.1.md)
 - [0.4.0 文档统计、编码与差异对比](docs/releases/0.4.0.md)
 - [0.5.0 Tauri 2 Windows x64 正式版](https://github.com/Chenzy-zero/SuperMarkdown/releases/tag/v0.5.0)
+- [0.6.0 体验版：图片拖放修复与离线 HTML 导出](https://github.com/Chenzy-zero/SuperMarkdown/releases/tag/v0.6.0)
 - [文件保存与恢复说明](docs/saving-and-recovery.md)
 - 历史 `v0.1.0` 是不支持正文保存的验证版本；升级前请先复制保留旧窗口中的内容。
 
@@ -47,6 +48,8 @@ Markdown 默认可视编辑，TXT、代码和其他文本原样显示。目录�
 按 **Ctrl+F** 或“编辑 → 查找当前文档”打开本地查找栏，支持中英文、区分大小写、高亮所有匹配、结果计数，以及 Enter / Shift+Enter 或 ↑ / ↓ 导航。Esc 关闭查找并返回编辑区。可视编辑查找当前渲染文本；源码/TXT/代码查找编辑器的原始文本。查找不改写文件、不触发保存或撤销历史，完全断网可用。为避免长文卡顿，单次最多高亮前 2000 处匹配；复杂 Markdown 结构的跨块精确定位仍需后续真机验收。
 
 按 **Ctrl+H** 或“编辑 → 替换当前文档”可替换当前匹配或一次性替换所有匹配。为了避免直接修改渲染后的 Markdown 导致链接、表格或格式标记损坏，Markdown 替换会切换到源码模式；预览与源码同步布局将自动选择右侧源码。替换只修改当前文档内存缓冲区，按 Ctrl+S 才保存到磁盘，Ctrl+Z 可撤销；全部替换独占一条撤销历史。大小写选项与 Ctrl+F 共用；替换文本按字面量处理，`$&`、`$1` 不会被解释成正则引用。**匹配超过 2000 处时拒绝全部替换**，避免只改前一部分而用户不知情；该功能不自动执行跨文件替换，也不支持正则替换。
+
+**独立 HTML 导出（开发中）**：Tauri 文件菜单可将当前未保存 Markdown 导出为单文件离线 HTML，内联固定样式、代码着色和受控本地图片，不改变源文件保存状态。公式/图表回退为可读源码；安全边界、限制与待验收项见 [HTML 导出](docs/html-export.md)。
 
 **本地图片资产**：Tauri 版已增加“插入图片…”操作，先选择或保存 Markdown，再经系统文件对话框选取 PNG、JPEG、GIF、WebP（≤8 MiB）。图片存入与文档同级的 <文档名>.assets/，正文仅插入相对路径；重新打开时离线预览。未保存文档先保存，失败不写正文。可在 Markdown 编辑区按 **Ctrl+V** 粘贴 Windows 截图：自动导入同级资源目录并插入相对链接，普通文字粘贴不受影响。未命名文档会先要求保存。也可从 Windows 资源管理器将 PNG、JPEG、GIF 或 WebP 图片拖入 Markdown 编辑区，支持多图按顺序插入；混合拖入的文本文件仍按原有方式打开。图片拖入仅支持 Tauri 原生宿主，Electron 遗留验证宿主保持原有文件拖放行为。当前不会自动迁移另存为后的图片目录。详见 [图片管理与安全边界](docs/image-assets.md)。
 
@@ -130,7 +133,7 @@ pnpm dist:win
 
 其中 `test:app` 使用真实 Electron 编辑器做旧版 UI 回归；`dist:win` 生成 Electron 安装包，仅用于历史版本对照。Tauri 的正式构建请使用 `pnpm build:tauri`。
 
-Tauri v0.5.0 的人工验收项目见 [Tauri 0.5.0 验收清单](docs/tauri-0.5.0-acceptance.md)。正式版安装包尚未进行代码签名；安装、覆盖安装、文件关联、中文输入法、拖放和 WebView2 离线部署仍需在目标 Windows 设备验证。
+Tauri v0.5.0 与 v0.6.0 的人工验收项目见 [Tauri 0.5.0 验收清单](docs/tauri-0.5.0-acceptance.md) 与 [0.6.0 版本说明](docs/releases/0.6.0.md)。安装包尚未进行代码签名；安装、覆盖安装、文件关联、中文输入法、拖放和 WebView2 离线部署仍需在目标 Windows 设备验证。
 
 ## 项目资料
 
@@ -141,7 +144,7 @@ Tauri v0.5.0 的人工验收项目见 [Tauri 0.5.0 验收清单](docs/tauri-0.5.
 `pnpm test:documents` 使用隔离文件检查行数字符数、实际编码字节、不可编码字符保护，以及两篇未保存文档的只读比较和差异跳转。
 
 
-## Tauri 2 桌面主线（当前正式版 0.5.0）
+## Tauri 2 桌面主线（0.6.0 体验版 / 0.5.0 稳定版）
 
 Tauri 2 位于 `src-tauri/`，自 v0.5.0 起是唯一正式发行线。Electron v0.4.0 历史 Release 保留，Electron 源码暂用于兼容测试，不再发布新的 Electron 正式包。
 
