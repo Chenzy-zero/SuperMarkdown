@@ -154,3 +154,21 @@ test('asset move requires destination-specific preview and never falls back to p
   assert.equal(commits.length,1); assert.equal(commits[0].targetDirectory,'other');
   assert.equal(commits[0].planId,'p2'); assert.equal(commits[0].name,'a.md');
 });
+
+test('rename blocks confirmation until advisory scan completes and risk is acknowledged', async () => {
+  let release;
+  const ack = {}, report = {}, row = {}, calls=[];
+  const f=await fixture(async()=>({name:'a.md',revision:'r'}),async req=>{calls.push(req);return {id:'b.md'};},
+    {inspectImpact:()=>new Promise(resolve=>{release=resolve;}),impactAck:ack,impactReport:report,impactRow:row});
+  const opening=f.api.open(root);
+  await Promise.resolve(); await Promise.resolve();
+  await f.form.onsubmit(event);
+  assert.equal(calls.length,0);
+  release({text:'b.md references a.md',requiresAck:true});
+  await opening;
+  assert.equal(f.submit.disabled,true);assert.equal(row.hidden,false);
+  await f.form.onsubmit(event);assert.equal(calls.length,0);
+  ack.checked=true;ack.onchange();
+  assert.equal(f.submit.disabled,false);
+  f.input.value='b.md';await f.form.onsubmit(event);assert.equal(calls.length,1);
+});

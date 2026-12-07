@@ -29,12 +29,13 @@ export function applyRenamedIdentity(item, result, secondary) {
     if (secondary.key === old) secondary.key = result.key;
   }
 }
-export function bindFileRename({ dialog, form, input, error, cancel, title, destination, destinationRow, prepare, rename, canStart, beforeRename = async () => ({}), previewAssets, renameAssets, onSuccess }) {
+export function bindFileRename({ dialog, form, input, error, cancel, title, destination, destinationRow, prepare, rename, canStart, beforeRename = async () => ({}), previewAssets, renameAssets, inspectImpact, impactReport, impactAck, impactRow, onSuccess }) {
   const submit = form.querySelector('[type="submit"]');
   let session = null, busy = false;
-  const enable = value => { input.disabled = !value || Boolean(session?.move); submit.disabled = !value; if (destination) destination.disabled = !value || !session?.move; };
+  const enable = value => { input.disabled = !value || Boolean(session?.move); submit.disabled = !value || Boolean(inspectImpact && (!session?.impactReady || (session?.requiresAck && !impactAck?.checked))); if (destination) destination.disabled = !value || !session?.move; };
   const resetPlan = () => { if (session) session.plan = null; submit.textContent = session?.preview?.requiresAssets ? '预览图片迁移' : session?.move ? '确认移动' : '确认重命名'; };
   input.oninput = () => { resetPlan(); error.textContent = ''; };
+  if (impactAck) impactAck.onchange = () => { if (session?.impactReady && !busy) enable(true); };
   if (destination) destination.oninput = input.oninput;
   dialog.addEventListener('close', () => { if (!dialog.open) session = null; });
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
@@ -42,7 +43,7 @@ export function bindFileRename({ dialog, form, input, error, cancel, title, dest
   form.onsubmit = async event => {
     event.preventDefault();
     const active = session;
-    if (busy || !active?.revision || !dialog.open) return;
+    if (busy || !active?.revision || !dialog.open || (inspectImpact && (!active.impactReady || (active.requiresAck && !impactAck?.checked)))) return;
     const name = input.value;
     busy = true; enable(false); cancel.disabled = true; error.textContent = '';
     try {
@@ -77,6 +78,9 @@ export function bindFileRename({ dialog, form, input, error, cancel, title, dest
       if (busy || !canStart()) throw new Error('请先完成当前文件操作或草稿恢复。');
       const active = { source: { ...source }, revision: null, move };
       session = active; error.textContent = ''; input.value = ''; enable(false);
+      if (impactReport) impactReport.textContent = inspectImpact ? '正在检查工作区引用影响…' : '';
+      if (impactAck) impactAck.checked = false;
+      if (impactRow) impactRow.hidden = true;
       if (title) title.textContent = move ? '移动文件' : '重命名文件';
       if (destinationRow) destinationRow.hidden = !move;
       if (destination) { destination.value = ''; destination.required = move; }
@@ -89,6 +93,15 @@ export function bindFileRename({ dialog, form, input, error, cancel, title, dest
         resetPlan();
         if (move && !result.canMove && !result.requiresAssets) { error.textContent = '此文档可能含图片或路径依赖，当前暂不支持跨目录移动。'; return; }
         if (result.requiresAssets) error.textContent = '检测到图片资源或相关引用，必须先预览迁移方案。';
+        if (inspectImpact) {
+          let impact;
+          try { impact = await inspectImpact(active.source); }
+          catch { impact = {text:'引用检查未完成，其他文档可能受影响。',requiresAck:true}; }
+          if (!dialog.open || session !== active) return;
+          active.impactReady = true; active.requiresAck = impact.requiresAck;
+          if (impactReport) impactReport.textContent = impact.text;
+          if (impactRow) impactRow.hidden = !impact.requiresAck;
+        }
         enable(true); if (move) destination.focus(); else { input.focus(); input.select(); }
       } catch (failure) {
         if (dialog.open && session === active) error.textContent = failure.message || String(failure);

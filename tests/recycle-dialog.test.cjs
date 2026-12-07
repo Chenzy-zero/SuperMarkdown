@@ -20,6 +20,7 @@ function fixture(overrides = {}) {
   const context = vm.createContext({
     $, documents, document:{querySelector:()=>dialog.open?dialog:null,createElement:()=>({})},
     canRenameFiles:()=>true, flushRecovery:async()=>{}, rootFolder:{path:'C:/root'},
+    loadOperationImpact:overrides.impact || (async()=>({text:'no known references',requiresAck:false})),
     refreshFolder:async()=>{}, showError:err=>{elements.status={textContent:err.message};},
     unwrap:value=>value,
     window:{workspaceFiles:{
@@ -68,4 +69,15 @@ test('cancelled preflight does not populate a later dialog',async()=>{
   await pending;
   assert.match(f.$('recycle-description').textContent,/恢复到原位置/);
   assert.equal(f.calls.length,0);
+});
+
+test('delete risk acknowledgement is mandatory and restored record list is not gated',async()=>{
+  const f=fixture({impact:async()=>({text:'b.md references a.md',requiresAck:true})});
+  await f.open({root:'C:/root',id:'a.md'});
+  assert.equal(f.$('recycle-confirm').disabled,true);
+  await f.confirm();assert.equal(f.calls.length,0);
+  f.$('recycle-impact-ack').checked=true;f.$('recycle-impact-ack').onchange();
+  await f.confirm();assert.equal(f.calls.length,1);
+  await f.open({root:'C:/root'});assert.equal(f.$('recycle-impact-row').hidden,true);
+  assert.equal(f.$('recycle-confirm').disabled,false);
 });

@@ -51,3 +51,27 @@ export function formatWorkspaceReferences(inventory, parsed, checked, focusId = 
   }
   return lines.join('\n');
 }
+
+// Advisory snapshot, never a proof of safety. The existing mutation
+// revision checks are still mandatory and are independent of this report.
+export function summarizeOperationImpact(inventory, parsed, checked, sourceId, dirtyCount = 0) {
+  const source = sourceId.toLowerCase();
+  const hits = checked.references.filter(ref => ref.targetId?.toLowerCase() === source
+    && ref.source.toLowerCase() !== source);
+  const uncertain = Boolean(inventory.truncated || inventory.skipped || parsed.truncated
+    || parsed.parseFailures || checked.staleDocuments || checked.references.some(ref =>
+      ['unsafe','unverified','unsupported','outside'].includes(ref.status)));
+  const sources = [...new Set(hits.map(ref => ref.source))].sort();
+  const lines = [
+    '本次工作区磁盘快照：' + inventory.documents.length + ' 个 Markdown；' + sources.length + ' 个其他文档可能引用原位置。',
+    ...sources.slice(0,12).map(id => '• ' + id),
+  ];
+  if (sources.length > 12) lines.push('另有 ' + (sources.length-12) + ' 个来源（可通过反向引用报告查看）。');
+  if (uncertain) lines.push('⚠ 扫描不完整或存在未确认路径。');
+  if (dirtyCount) lines.push('⚠ 当前有 ' + dirtyCount + ' 个未保存文档，未计入磁盘扫描。');
+  lines.push('不会自动修复其他文档链接。未发现引用不代表安全；工作区外、备份及未识别语法不在检查范围。');
+  return { text:lines.join('\n'), requiresAck: Boolean(sources.length || uncertain || dirtyCount) };
+}
+export function unavailableOperationImpact() {
+  return {text:'⚠ 未能完成工作区引用检查。其他文档可能引用此文件，旧链接不会自动修复；确认后可继续原有安全操作。',requiresAck:true};
+}

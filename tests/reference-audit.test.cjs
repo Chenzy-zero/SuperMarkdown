@@ -38,3 +38,16 @@ test('actual Lute recognizes inline and reference links but not fenced examples'
   assert.deepEqual(parsed.groups[1],{id:'empty.md',revision:'s',references:[]});
   assert.equal(dom.querySelectorAll('img,a').length,0);
 });
+
+test('operation impact lists distinct other sources and flags incomplete or dirty snapshots',async()=>{
+  const {summarizeOperationImpact,unavailableOperationImpact}=await import('../src/app/reference-audit.mjs');
+  const inventory={documents:[{}],skipped:0,truncated:false}, parsed={truncated:false,parseFailures:0};
+  const refs=[{source:'b.md',targetId:'A.md',status:'exists'},{source:'b.md',targetId:'a.md',status:'exists'},{source:'a.md',targetId:'a.md',status:'exists'}];
+  const impact=summarizeOperationImpact(inventory,parsed,{references:refs,staleDocuments:0},'a.md');
+  assert.equal(impact.requiresAck,true);assert.match(impact.text,/1 个其他文档/);assert.match(impact.text,/b\.md/);
+  const empty={references:[],staleDocuments:0};
+  assert.equal(summarizeOperationImpact(inventory,parsed,empty,'a.md').requiresAck,false);
+  assert.equal(summarizeOperationImpact(inventory,parsed,empty,'a.md',1).requiresAck,true);
+  assert.equal(summarizeOperationImpact({...inventory,truncated:true},parsed,empty,'a.md').requiresAck,true);
+  assert.equal(unavailableOperationImpact().requiresAck,true);
+});

@@ -1,7 +1,7 @@
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
 import { collectImageReferences, formatAssetAudit } from './asset-audit.mjs';
-import { collectWorkspaceReferences, formatWorkspaceReferences } from './reference-audit.mjs';
+import { collectWorkspaceReferences, formatWorkspaceReferences, summarizeOperationImpact, unavailableOperationImpact } from './reference-audit.mjs';
 import { bindAssetMigration } from './asset-migration.mjs';
 import { bindEncodingMenu } from './encoding-menu.mjs';
 import { bindComparison } from './comparison.mjs';
@@ -1368,14 +1368,30 @@ function canRenameFiles() {
 }
 // Recycle operations intentionally require closed documents. Retain old
 // assets and never offer permanent deletion in the first implementation.
+async function loadOperationImpact(source) {
+  try {
+    if (!engine || typeof window.workspaceFiles.referenceInventory !== 'function') return unavailableOperationImpact();
+    const inventory = unwrap(await window.workspaceFiles.referenceInventory(source.root));
+    const parsed = collectWorkspaceReferences(inventory.documents, text => engine.vditor.lute.Md2HTML(text));
+    const checked = unwrap(await window.workspaceFiles.checkWorkspaceReferences({root:source.root,groups:parsed.groups}));
+    capture(); secondary?.capture();
+    return summarizeOperationImpact(inventory,parsed,checked,source.id,documents.filter(isDirty).length);
+  } catch { return unavailableOperationImpact(); }
+}
 let recycleSession = null, recycleBusy = false;
 const recycleDialog = $('recycle-dialog');
 const recycleSelect = $('recycle-record');
 const recycleConfirm = $('recycle-confirm');
+const recycleImpactAck = $('recycle-impact-ack');
+const recycleImpactRow = $('recycle-impact-row');
+const recycleImpactReport = $('recycle-impact-report');
 const recycleOpenKeys = () => documents.flatMap(item => item.file?.key ? [item.file.key] : []);
 recycleDialog.addEventListener('cancel', event => { if (recycleBusy) event.preventDefault(); });
 $('recycle-cancel').onclick = () => { if (!recycleBusy) recycleDialog.close(); };
-recycleSelect.onchange = () => { recycleConfirm.disabled = recycleBusy || !recycleSelect.value; };
+const recycleCanConfirm = () => recycleDialog.open && !recycleBusy && Boolean(recycleSession && (recycleSession.id
+  ? recycleSession.preview && recycleSession.impactReady && (!recycleSession.requiresAck || recycleImpactAck.checked)
+  : recycleSelect.value));
+recycleSelect.onchange = recycleImpactAck.onchange = () => { recycleConfirm.disabled = !recycleCanConfirm(); };
 async function openRecycle(source) {
   if (!source.root || !canRenameFiles() || document.querySelector('dialog[open]')) throw new Error('请先完成当前文件操作。');
   const session = { ...source, preview:null };
@@ -1383,6 +1399,7 @@ async function openRecycle(source) {
   recycleConfirm.disabled = true;
   recycleSelect.hidden = Boolean(source.id);
   recycleSelect.replaceChildren();
+  recycleImpactAck.checked = false; recycleImpactRow.hidden = true; recycleImpactReport.textContent = '';
   $('recycle-error').textContent = '';
   $('recycle-description').textContent = source.id ? '检查文档状态…' : '读取回收记录…';
   recycleConfirm.textContent = source.id ? '确认移入回收站' : '恢复所选文档';
@@ -1394,7 +1411,13 @@ async function openRecycle(source) {
       if (recycleOpenKeys().includes(preview.key)) throw new Error('请先保存并关闭该文件的标签页。');
       session.preview = preview;
       $('recycle-description').textContent = '将 ' + source.id + ' 移入当前工作区的回收站。原图片目录保留，其他文档的链接可能失效。可恢复，不永久删除。';
-      recycleConfirm.disabled = false;
+      recycleImpactReport.textContent = '正在检查工作区引用影响…';
+      const impact = await loadOperationImpact(source);
+      if (!recycleDialog.open || recycleSession !== session) return;
+      session.impactReady = true; session.requiresAck = impact.requiresAck;
+      recycleImpactReport.textContent = impact.text;
+      recycleImpactRow.hidden = !impact.requiresAck;
+      recycleConfirm.disabled = !recycleCanConfirm();
     } else {
       const result = unwrap(await window.workspaceFiles.listRecycledDocuments(source.root));
       if (!recycleDialog.open || recycleSession !== session) return;
@@ -1412,10 +1435,10 @@ async function openRecycle(source) {
 }
 recycleConfirm.onclick = async () => {
   const session = recycleSession;
-  if (!session || recycleBusy || recycleConfirm.disabled || !recycleDialog.open) return;
+  if (!session || recycleConfirm.disabled || !recycleCanConfirm()) return;
   const token = recycleSelect.value;
   if (!session.id && !token) return;
-  recycleBusy = true; recycleConfirm.disabled = true; recycleSelect.disabled = true; $('recycle-cancel').disabled = true;
+  recycleBusy = true; recycleConfirm.disabled = true; recycleSelect.disabled = true; recycleImpactAck.disabled = true; $('recycle-cancel').disabled = true;
   try {
     if (!canRenameFiles()) throw new Error('文件状态已变化。');
     await flushRecovery();
@@ -1434,14 +1457,15 @@ recycleConfirm.onclick = async () => {
     if (recycleDialog.open) $('recycle-error').textContent = error.message;
     else showError(error);
   } finally {
-    recycleBusy = false; recycleSelect.disabled = false; $('recycle-cancel').disabled = false;
-    recycleConfirm.disabled = !recycleDialog.open || (session.id ? !session.preview : !recycleSelect.value);
+    recycleBusy = false; recycleSelect.disabled = false; recycleImpactAck.disabled = false; $('recycle-cancel').disabled = false;
+    recycleConfirm.disabled = !recycleCanConfirm();
   }
 };
 const fileRename = bindFileRename({
   dialog: $('rename-file-dialog'), form: $('rename-file-form'), input: $('rename-file-name'),
   error: $('rename-file-error'), cancel: $('rename-file-cancel'), title: $('rename-file-title'),
   destination: $('move-file-directory'), destinationRow: $('move-file-destination'),
+  inspectImpact: loadOperationImpact, impactReport: $('rename-impact-report'), impactAck: $('rename-impact-ack'), impactRow: $('rename-impact-row'),
   prepare: async request => {
     const preview = unwrap(await window.workspaceFiles.prepareFileRename(request));
     capture(); secondary?.capture();

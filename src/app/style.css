@@ -389,3 +389,8 @@ main { border-radius:12px 12px 0 0; }
 
 #reference-audit-dialog { width: min(760px, 90vw); }
 #reference-audit-report { max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
+.operation-impact { max-height: 24vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: .9em; }
+.operation-impact:empty { display: none; }
+#rename-impact-row[hidden], #recycle-impact-row[hidden] { display: none; }
+#rename-impact-ack, #recycle-impact-ack { width: auto; }
