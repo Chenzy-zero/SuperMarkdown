@@ -911,8 +911,8 @@ async fn save_as(
     let target = parent.join(target.file_name().ok_or_else(|| "保存路径无效。".to_string())?);
     let key = path_key(&target);
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
-    // A source key may be absent for a recovered/missing draft; retain Save As
-    // behavior, but never overwrite a different registered file while renaming.
+    // Serialize the write and identity registration with rename while retaining
+    // existing Save As behavior for recovered or missing documents.
     for open_key in &request.open_keys {
         if Some(open_key) != request.key.as_ref() && open_key == &key {
             return Err("目标文件已在其他标签页打开，请选择其他位置。".to_string());

@@ -16,6 +16,9 @@ pub(crate) struct RenameRequest {
     // Only a clean, currently open renderer document may authorize migration
     // of a registered identity. The disk revision must match that document.
     document_key: Option<String>,
+    // Include restored frontend identities even if not yet registered in Rust.
+    #[serde(default)]
+    open_keys: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -152,7 +155,7 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResul
         (None, None) => {},
         _ => return Err("文件身份已变化，或源文件曾打开但当前不在标签页中；请重新打开文件后重试。".into()),
     }
-    if opened.contains_key(&target_key) {
+    if opened.contains_key(&target_key) || request.open_keys.iter().any(|key| key == &target_key) {
         return Err("目标路径曾在本次会话登记，不能覆盖其文件身份。".into());
     }
     match fs::symlink_metadata(&target) {
@@ -212,7 +215,7 @@ mod tests {
         RenameSource { root: root.to_string_lossy().into_owned(), id: id.into() }
     }
     fn request(root: &Path, id: &str, name: &str, revision: &str) -> RenameRequest {
-        RenameRequest { root: root.to_string_lossy().into_owned(), id: id.into(), name: name.into(), revision: revision.into(), document_key: None }
+        RenameRequest { root: root.to_string_lossy().into_owned(), id: id.into(), name: name.into(), revision: revision.into(), document_key: None, open_keys: Vec::new() }
     }
     #[test]
     fn invalid_names_and_path_traversal_are_rejected() {
@@ -243,6 +246,10 @@ mod tests {
         assert!(prepare(&state, source(&root, "a.md")).is_err());
         fs::write(root.join("a.md"), "安全文本").unwrap();
         let current = prepare(&state, source(&root, "a.md")).unwrap();
+        let mut reserved = request(&root, "a.md", "reserved.md", &current.revision);
+        reserved.open_keys.push(path_key(&root.join("reserved.md")));
+        assert!(execute(&state, reserved).is_err());
+        assert!(!root.join("reserved.md").exists());
         fs::create_dir(root.join("c.assets")).unwrap();
         assert!(execute(&state, request(&root, "a.md", "c.md", &current.revision)).is_err());
         read_absolute(&state, &root.join("a.md"), Some(&root), None).unwrap();

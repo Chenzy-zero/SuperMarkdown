@@ -329,6 +329,9 @@ function receiveOpenFiles(event) {
 async function drainOpenFiles() {
   incomingScheduled = true;
   if (!incomingReady || incomingBusy) return;
+  // Native opens may contain old file metadata. Leave the native queue intact
+  // until the rename dialog closes and its new document identity is applied.
+  if (document.getElementById?.('rename-file-dialog')?.open) return;
   if (document.querySelector('dialog[open]')) {
     incomingBusy = true;
     incomingScheduled = false;
@@ -1346,7 +1349,7 @@ $('refresh-folder').onclick = refreshFolder;
 $('new-markdown').onclick = () => promptNewMarkdown('');
 function canRenameFiles() {
   return recoveryReady && !recoveryFailure && !closingTabs && !incomingBusy && !scanning
-    && !pendingOpens && !composing && !secondary?.composing && !imagePickerBusy && !htmlExportBusy
+    && !pendingOpens && !droppedRequests.length && !composing && !secondary?.composing && !imagePickerBusy && !htmlExportBusy
     && !documents.some(item => item.saving || imagePasteBusy.has(item) || imageDropBusy.has(item));
 }
 const fileRename = bindFileRename({
@@ -1368,11 +1371,13 @@ const fileRename = bindFileRename({
     await flushRecovery();
     if (!canRenameFiles()) throw new Error('文件操作状态已变化，请重试。');
     const item = openRenameSnapshot(preview, documents, isDirty);
-    return item ? { documentKey: item.file.key } : {};
+    return { ...(item ? { documentKey: item.file.key } : {}),
+      openKeys: documents.flatMap(entry => entry.file?.key ? [entry.file.key] : []) };
   },
   onSuccess: async (result, scope) => {
     const item = documents.find(entry => entry.file?.key === result.oldKey);
     applyRenamedIdentity(item, result, secondary);
+    secondary?.refresh();
     updateUI();
     try { if (rootFolder?.path === scope) { await refreshFolder(); await revealTreeEntry(result.id); } }
     catch (failure) { showError(new Error('文件已重命名，但目录刷新失败：' + failure.message)); return; }
