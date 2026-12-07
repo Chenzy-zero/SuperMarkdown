@@ -21,18 +21,19 @@ export function applyRenamedIdentity(item, result, secondary) {
   item.key = result.key;
   item.name = result.name;
   item.file = { ...item.file, key: result.key, name: result.name, path: result.path,
-    id: directory + result.name, revision: result.revision };
+    id: result.moved ? result.id : directory + result.name, revision: result.revision,
+    ...(result.moved ? { root: result.root, directory: result.directory } : {}) };
   if (secondary) {
     const view = secondary.states.get(old);
     if (view) { secondary.states.set(result.key, view); secondary.states.delete(old); }
     if (secondary.key === old) secondary.key = result.key;
   }
 }
-export function bindFileRename({ dialog, form, input, error, cancel, prepare, rename, canStart, beforeRename = async () => ({}), previewAssets, renameAssets, onSuccess }) {
+export function bindFileRename({ dialog, form, input, error, cancel, title, destination, destinationRow, prepare, rename, canStart, beforeRename = async () => ({}), previewAssets, renameAssets, onSuccess }) {
   const submit = form.querySelector('[type="submit"]');
   let session = null, busy = false;
-  const enable = value => { input.disabled = !value; submit.disabled = !value; };
-  const resetPlan = () => { if (session) session.plan = null; submit.textContent = session?.preview?.requiresAssets ? '预览图片迁移' : '确认重命名'; };
+  const enable = value => { input.disabled = !value || Boolean(session?.move); submit.disabled = !value; if (destination) destination.disabled = !value || !session?.move; };
+  const resetPlan = () => { if (session) session.plan = null; submit.textContent = session?.move ? '确认移动' : session?.preview?.requiresAssets ? '预览图片迁移' : '确认重命名'; };
   input.oninput = () => { resetPlan(); error.textContent = ''; };
   dialog.addEventListener('close', () => { if (!dialog.open) session = null; });
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
@@ -46,8 +47,10 @@ export function bindFileRename({ dialog, form, input, error, cancel, prepare, re
     try {
       const extra = await beforeRename(active.preview);
       const request = { ...active.source, name, revision: active.revision, ...extra };
+      if (active.move) request.targetDirectory = destination.value === '.' ? '' : destination.value;
+      if (active.move && !active.preview.canMove) throw new Error('此文档暂不支持跨目录移动。');
       let result;
-      if (active.preview.requiresAssets) {
+      if (!active.move && active.preview.requiresAssets) {
         if (!previewAssets || !renameAssets) throw new Error('当前宿主不支持图片迁移。');
         const assetRequest = { ...request, documentKey: active.preview.key, registered: active.preview.registered, rename: true };
         if (!active.plan || active.plan.name !== name) {
@@ -69,18 +72,23 @@ export function bindFileRename({ dialog, form, input, error, cancel, prepare, re
     }
   };
   return {
-    async open(source) {
+    async open(source, move = false) {
       if (busy || !canStart()) throw new Error('请先完成当前文件操作或草稿恢复。');
-      const active = { source: { ...source }, revision: null };
+      const active = { source: { ...source }, revision: null, move };
       session = active; error.textContent = ''; input.value = ''; enable(false);
+      if (title) title.textContent = move ? '移动文件' : '重命名文件';
+      if (destinationRow) destinationRow.hidden = !move;
+      if (destination) { destination.value = ''; destination.required = move; }
+      if (move && !destination) throw new Error('当前宿主不支持文件移动。');
       cancel.disabled = false; dialog.showModal();
       try {
         const result = await prepare(active.source);
         if (!dialog.open || session !== active) return;
         active.preview = result; active.revision = result.revision; input.value = result.name;
         resetPlan();
+        if (move && !result.canMove) { error.textContent = '此文档可能含图片或路径依赖，当前暂不支持跨目录移动。'; return; }
         if (result.requiresAssets) error.textContent = '检测到图片资源或相关引用，必须先预览迁移方案。';
-        enable(true); input.focus(); input.select();
+        enable(true); if (move) destination.focus(); else { input.focus(); input.select(); }
       } catch (failure) {
         if (dialog.open && session === active) error.textContent = failure.message || String(failure);
       }

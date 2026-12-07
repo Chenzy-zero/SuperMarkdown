@@ -16,6 +16,8 @@ pub(crate) struct RenameRequest {
     // Only a clean, currently open renderer document may authorize migration
     // of a registered identity. The disk revision must match that document.
     document_key: Option<String>,
+    // None = same-directory rename; Some = existing directory relative to root.
+    target_directory: Option<String>,
     // Include restored frontend identities even if not yet registered in Rust.
     #[serde(default)]
     open_keys: Vec<String>,
@@ -23,12 +25,15 @@ pub(crate) struct RenameRequest {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RenamePreview { name: String, revision: String, key: String, registered: bool, requires_assets: bool }
+pub(crate) struct RenamePreview { name: String, revision: String, key: String, registered: bool, requires_assets: bool, can_move: bool }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RenameResult {
     id: String, old_key: String, key: String, path: String, name: String, revision: String,
+    moved: bool,
+    root: Option<String>,
+    directory: Option<String>,
 }
 
 pub(crate) fn redirected(info: &fs::Metadata) -> bool {
@@ -87,6 +92,33 @@ pub(crate) fn source_path(state: &WorkspaceState, root: &str, id: &str) -> Resul
     Ok(path)
 }
 
+// Deliberately conservative first move slice: Markdown without link/image/
+// HTML/extension/escape syntax or path-like text; ordinary .txt only otherwise.
+// This does not prove that other documents do not refer to the source.
+fn simple_move_content(path: &Path, content: &str) -> bool {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    (markdown(path) || ext == "txt") &&
+        !content.contains(['[', ']', '<', '>', '/', '\\', '%', '&', ':', '(', ')', '\x60', '$', '@', '!']) &&
+        !content.lines().any(|line| {
+            let t = line.trim();
+            t.starts_with("~~~") || t == "---" || t == "+++" || t.starts_with(":::")
+        })
+}
+
+fn move_directory(state: &WorkspaceState, root: &str, id: &str) -> Result<(PathBuf, PathBuf), String> {
+    if id.split('/').any(|s| {
+        let lower = s.to_ascii_lowercase();
+        lower == ".git" || lower.starts_with(".sm-")
+    }) { return Err("不能移动到内部管理目录或备份目录。".into()); }
+    let (canonical_root, _) = resolve_path(state, "", root)?;
+    let directory = if id.is_empty() { canonical_root.clone() } else { source_path(state, root, id)? };
+    let info = fs::symlink_metadata(&directory).map_err(|e| e.to_string())?;
+    if !info.is_dir() || redirected(&info) || !directory.starts_with(&canonical_root) {
+        return Err("目标必须是工作区内已存在的普通目录。".into());
+    }
+    Ok((canonical_root, directory))
+}
+
 fn preview(path: &Path) -> Result<RenamePreview, String> {
     let info = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !info.is_file() || redirected(&info) || info.permissions().readonly() || info.len() > MAX_FILE_BYTES {
@@ -107,6 +139,7 @@ fn preview(path: &Path) -> Result<RenamePreview, String> {
         revision: revision_of(&bytes),
         key: path_key(path),
         registered: false, requires_assets,
+        can_move: !requires_assets && simple_move_content(path, &content),
     })
 }
 
@@ -142,7 +175,16 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResul
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
     if !valid_name(&request.name) { return Err("文件名无效或属于保留名称。".into()); }
     let source = source_path(state, &request.root, &request.id)?;
-    let target = source.with_file_name(&request.name);
+    let destination = request.target_directory.as_deref()
+        .map(|id| move_directory(state, &request.root, id)).transpose()?;
+    if destination.as_ref().is_some_and(|(_, directory)| Some(directory.as_path()) == source.parent()) {
+        return Err("目标目录与原目录相同；如需改名请使用重命名。".into());
+    }
+    if destination.is_some() && source.file_name().and_then(|n| n.to_str()) != Some(request.name.as_str()) {
+        return Err("移动操作保留原文件名。".into());
+    }
+    let target = if let Some((_, directory)) = &destination { directory.join(&request.name) }
+        else { source.with_file_name(&request.name) };
     let extension = |path: &Path| path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
     if extension(&source) != extension(&target) { return Err("首版重命名必须保留原扩展名。".into()); }
     let source_key = path_key(&source);
@@ -165,7 +207,10 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResul
     }
     reject_asset_folder(&target)?;
     let current = preview(&source)?;
-    if current.requires_assets { return Err("该文档需要图片迁移预览及确认，不能直接重命名。".into()); }
+    if current.requires_assets { return Err("该文档需要图片迁移预览及确认，不能直接移动或重命名。".into()); }
+    if destination.is_some() && !current.can_move {
+        return Err("文档可能包含路径依赖或复杂语法，当前仅支持无路径依赖的 Markdown/TXT 跨目录移动。".into());
+    }
     if current.revision != request.revision {
         return Err("原文件已被外部修改，请取消并重新打开重命名对话框。".into());
     }
@@ -176,15 +221,25 @@ fn execute(state: &WorkspaceState, request: RenameRequest) -> Result<RenameResul
     }
     // Build the response before moving. After the OS succeeds, the only
     // state transition is an infallible map update; do not reread disk here.
-    let parent = request.id.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("");
+    if let Some(id) = request.target_directory.as_deref() {
+        let checked = move_directory(state, &request.root, id)?;
+        if destination.as_ref() != Some(&checked) { return Err("目标目录已变化。".into()); }
+        reject_asset_folder(&target)?;
+    }
+    let parent = request.target_directory.as_deref()
+        .unwrap_or_else(|| request.id.rsplit_once('/').map(|(parent, _)| parent).unwrap_or(""));
     let id = if parent.is_empty() { request.name.clone() } else { format!("{parent}/{}", request.name) };
     let result = RenameResult {
         id, old_key: source_key.clone(), key: target_key.clone(),
         path: crate::path_string(&target), name: request.name, revision: request.revision,
+        moved: destination.is_some(),
+        root: destination.as_ref().map(|(root, _)| crate::path_string(root)),
+        directory: destination.as_ref().map(|(_, directory)| crate::path_string(directory)),
     };
     rename_no_replace(&source, &target)?;
     if let Some(mut file) = registered {
         file.path = target;
+        if let Some((root, _)) = destination { file.root = root; }
         opened.remove(&source_key);
         opened.insert(target_key, file);
     }
@@ -217,7 +272,7 @@ mod tests {
         RenameSource { root: root.to_string_lossy().into_owned(), id: id.into() }
     }
     fn request(root: &Path, id: &str, name: &str, revision: &str) -> RenameRequest {
-        RenameRequest { root: root.to_string_lossy().into_owned(), id: id.into(), name: name.into(), revision: revision.into(), document_key: None, open_keys: Vec::new() }
+        RenameRequest { root: root.to_string_lossy().into_owned(), id: id.into(), name: name.into(), revision: revision.into(), document_key: None, target_directory: None, open_keys: Vec::new() }
     }
     #[test]
     fn invalid_names_and_path_traversal_are_rejected() {
@@ -262,6 +317,54 @@ mod tests {
         assert!(execute(&state, request(&root, "a.md", "d.md", &current.revision)).is_err());
         assert_eq!(fs::read_to_string(root.join("a.md")).unwrap(), "安全文本");
         assert!(!root.join("c.md").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn move_rejects_unsafe_destination_and_path_dependent_content() {
+        let (state, root) = fixture();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("a.md"), "![x](pic.png)").unwrap();
+        let p = prepare(&state, source(&root, "a.md")).unwrap();
+        assert!(!p.can_move);
+        let mut req = request(&root, "a.md", "a.md", &p.revision);
+        req.target_directory = Some("sub".into());
+        assert!(execute(&state, req).is_err());
+        assert!(root.join("a.md").exists());
+        fs::write(root.join("a.md"), "# Plain heading\r\n中文").unwrap();
+        let p = prepare(&state, source(&root, "a.md")).unwrap();
+        assert!(p.can_move);
+        for target in ["../outside", "missing", ".", "sub/../sub", "a.md", ""] {
+            let mut req = request(&root, "a.md", "a.md", &p.revision);
+            req.target_directory = Some(target.into());
+            assert!(execute(&state, req).is_err(), "{target}");
+        }
+        fs::write(root.join("sub/a.md"), "keep").unwrap();
+        let mut req = request(&root, "a.md", "a.md", &p.revision);
+        req.target_directory = Some("sub".into());
+        assert!(execute(&state, req).is_err());
+        assert_eq!(fs::read_to_string(root.join("sub/a.md")).unwrap(), "keep");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn move_preserves_bytes_and_open_registration() {
+        let (state, root) = fixture();
+        fs::create_dir(root.join("中文")).unwrap();
+        let bytes = b"\xef\xbb\xbf# title\r\n";
+        fs::write(root.join("a.md"), bytes).unwrap();
+        let file = read_absolute(&state, &root.join("a.md"), Some(&root), None).unwrap();
+        let mut req = request(&root, "a.md", "a.md", &file.revision);
+        req.document_key = Some(file.key.clone());
+        req.target_directory = Some("中文".into());
+        let result = execute(&state, req).unwrap();
+        assert!(result.moved);
+        assert_eq!(result.id, "中文/a.md");
+        assert_eq!(fs::read(root.join("中文/a.md")).unwrap(), bytes);
+        assert!(!root.join("a.md").exists());
+        let opened = state.opened_files.lock().unwrap();
+        assert!(!opened.contains_key(&file.key));
+        assert_eq!(opened.get(&result.key).unwrap().root, root);
+        drop(opened);
         fs::remove_dir_all(root).unwrap();
     }
     #[cfg(windows)]

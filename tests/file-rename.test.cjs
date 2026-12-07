@@ -108,3 +108,31 @@ test('asset preflight failure never falls back to ordinary rename', async () => 
   await f.api.open(root); f.input.value = 'b.md'; await f.form.onsubmit(event);
   assert.equal(f.error.textContent,'missing asset'); assert.equal(f.dialog.open,true);
 });
+
+test('move uses a root-relative destination and retains filename', async () => {
+  const calls = [], destination = { focus() {} }, destinationRow = {};
+  const f = await fixture(async () => ({ name:'a.md', revision:'r', canMove:true }),
+    async req => { calls.push(req); return { moved:true }; }, {destination,destinationRow});
+  await f.api.open(root, true);
+  assert.equal(f.input.disabled,true);
+  assert.equal(destinationRow.hidden,false);
+  destination.value='.';
+  await f.form.onsubmit(event);
+  assert.deepEqual(calls,[{...root,name:'a.md',revision:'r',targetDirectory:''}]);
+});
+test('move refuses documents with path dependencies before execution', async () => {
+  const f = await fixture(async () => ({name:'a.md',revision:'r',canMove:false,requiresAssets:true}),
+    async () => assert.fail('unsafe move'), {destination:{focus(){}},destinationRow:{}});
+  await f.api.open(root,true);
+  assert.equal(f.submit.disabled,true);
+  await f.form.onsubmit(event);
+  assert.match(f.error.textContent,/跨目录移动/);
+});
+test('moved identity adopts target root and directory while retaining history', async () => {
+  const {applyRenamedIdentity} = await import('../src/app/file-rename.mjs');
+  const history={current:{markdown:'text'}};
+  const item={key:'a',history,file:{id:'a.md',root:'C:/old',directory:'C:/old'}};
+  applyRenamedIdentity(item,{key:'b',name:'a.md',path:'C:/root/sub/a.md',id:'sub/a.md',root:'C:/root',directory:'C:/root/sub',revision:'r',moved:true});
+  assert.equal(item.history,history); assert.equal(item.file.id,'sub/a.md');
+  assert.equal(item.file.root,'C:/root'); assert.equal(item.file.directory,'C:/root/sub');
+});

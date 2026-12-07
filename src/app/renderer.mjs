@@ -213,7 +213,8 @@ function showFileMenu(event, entry) {
     ['在右侧打开', () => openWorkspaceFile(entry.id, 'right', entry.root)],
   ] : [];
   if (entry.type === 'file' && typeof window.workspaceFiles.prepareFileRename === 'function') {
-    actions.push(['重命名…', () => fileRename.open({ id: entry.id, root: entry.root || rootFolder?.path })]);
+    actions.push(['重命名…', () => fileRename.open({ id: entry.id, root: entry.root || rootFolder?.path })],
+      ['移动到目录…', () => fileRename.open({ id: entry.id, root: entry.root || rootFolder?.path }, true)]);
   }
   actions.push(
     ['新建 Markdown 文件', () => promptNewMarkdown(directoryId, entry.root || rootFolder?.path)],
@@ -929,6 +930,8 @@ function showTabMenu(event, key) {
     ['预览 + 源码同步', () => { selectDocument(documents.indexOf(item), { forceLeft: true }); setLayout('sync'); }, item.kind !== 'markdown'],
     ['重命名…', () => fileRename.open({ id: item.file.id, root: item.file.root }),
       !item.file || typeof window.workspaceFiles.prepareFileRename !== 'function'],
+    ['移动到目录…', () => fileRename.open({ id: item.file.id, root: item.file.root }, true),
+      !item.file || typeof window.workspaceFiles.prepareFileRename !== 'function'],
     ['复制完整路径', () => window.workspaceFiles.fileAction({ action: 'copy-path', key }).then(unwrap), !item.file],
     ['在文件夹中显示', () => window.workspaceFiles.fileAction({ action: 'reveal', key }).then(unwrap), !item.file],
   ];
@@ -1356,7 +1359,8 @@ function canRenameFiles() {
 }
 const fileRename = bindFileRename({
   dialog: $('rename-file-dialog'), form: $('rename-file-form'), input: $('rename-file-name'),
-  error: $('rename-file-error'), cancel: $('rename-file-cancel'),
+  error: $('rename-file-error'), cancel: $('rename-file-cancel'), title: $('rename-file-title'),
+  destination: $('move-file-directory'), destinationRow: $('move-file-destination'),
   prepare: async request => {
     const preview = unwrap(await window.workspaceFiles.prepareFileRename(request));
     capture(); secondary?.capture();
@@ -1386,7 +1390,7 @@ const fileRename = bindFileRename({
     updateUI();
     try { if (rootFolder?.path === scope) { await refreshFolder(); await revealTreeEntry(result.id); } }
     catch (failure) { showError(new Error('文件已重命名，但目录刷新失败：' + failure.message)); return; }
-    $('status').textContent = '已重命名 · ' + result.id;
+    $('status').textContent = (result.moved ? '已移动 · ' : '已重命名 · ') + result.id;
   },
 });
 $('new-file-cancel').onclick = () => $('new-file-dialog').close();
@@ -1565,6 +1569,7 @@ workbench = bindWorkbench({ preferences: startup.preferences, setMode, setLayout
   compareFiles: () => comparison.open(), canCompare: () => !$('compare-files').disabled,
   getLayout: () => layout, closeCurrent: () => focusedDoc() && closeDocuments([focusedDoc().key]),
   exportHtml: exportCurrentHtml, inspectAssets: inspectCurrentAssets, migrateAssets: migrateCurrentAssets, renameCurrent: () => { const item = focusedDoc(); if (item?.file) return fileRename.open({ id: item.file.id, root: item.file.root }).catch(showError); },
+  moveCurrent: () => { const item = focusedDoc(); if (item?.file) return fileRename.open({ id: item.file.id, root: item.file.root }, true).catch(showError); },
   findCurrent: () => findPanel?.open(), replaceCurrent: () => findPanel?.openReplace(), onError: showError });
 
 findPanel = bindFindPanel({
