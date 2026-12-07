@@ -158,6 +158,41 @@ pub(crate) fn prepare_backup(root: &Path, id: &str, bytes: &[u8], kind: Recovery
     directory(&entry)?;
     Ok((record, entry.join("document")))
 }
+// Read-only backup inventory. The caller holds file_identity. A token
+// cannot be used to read an arbitrary file or an unverified backup.
+pub(crate) fn audit_backup_tokens(root: &Path, limit: usize) -> Result<(Vec<String>, bool), String> {
+    let Some(folder) = recycle_folder(root, false)? else { return Ok((vec![], false)); };
+    let mut tokens = vec![];
+    let mut incomplete = false;
+    for (i, entry) in fs::read_dir(folder).map_err(|e| e.to_string())?.enumerate() {
+        if i >= limit.min(MAX_SCAN) { incomplete = true; break; }
+        let Ok(entry) = entry else { incomplete = true; continue; };
+        let token = entry.file_name().to_string_lossy().into_owned();
+        if !token_valid(&token) { incomplete = true; continue; }
+        tokens.push(token);
+    }
+    tokens.sort();
+    Ok((tokens, incomplete))
+}
+
+pub(crate) fn audit_backup(root: &Path, token: &str, limit: u64) -> Result<Option<(String, Vec<u8>)>, String> {
+    if !token_valid(token) { return Err("回收记录编号无效。".into()); }
+    let folder = recycle_folder(root, false)?.ok_or("回收目录不存在。")?;
+    let entry = folder.join(token);
+    let record = record_at(&entry, token)?;
+    let stored = entry.join("document");
+    match fs::symlink_metadata(&stored) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        Ok(_) => {}
+    }
+    let bytes = read_file(&stored, limit)?;
+    if bytes.len() != record.bytes || revision_of(&bytes) != record.revision {
+        return Err("回收文档校验失败。".into());
+    }
+    Ok(Some((record.id, bytes)))
+}
+
 fn delete(state: &WorkspaceState, request: DeleteRequest) -> Result<Record, String> {
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
     if !valid_id(&request.id) { return Err("文件路径无效或属于内部管理目录。".into()); }

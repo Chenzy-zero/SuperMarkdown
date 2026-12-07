@@ -1590,7 +1590,7 @@ async function inspectWorkspaceReferences(root, focusId = null) {
     if (!current()) return;
     const parsed = collectWorkspaceReferences(inventory.documents, text => engine.vditor.lute.Md2HTML(text));
     const checked = unwrap(await window.workspaceFiles.checkWorkspaceReferences({root,groups:parsed.groups}));
-    if (current()) report.textContent = formatWorkspaceReferences(inventory,parsed,checked,focusId);
+    if (current()) report.textContent = formatWorkspaceReferences(inventory,parsed,checked,focusId,documents.filter(item=>item.file || isDirty(item)).length);
   } catch (error) { if (current()) report.textContent = error.message || String(error); }
 }
 $('reference-audit-close').onclick = () => $('reference-audit-dialog').close();

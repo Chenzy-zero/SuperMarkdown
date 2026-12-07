@@ -371,7 +371,7 @@ pub(crate) fn managed_filename(name: &str) -> Option<&str> {
     Some(ext)
 }
 
-fn audit_entry(path: &Path, name: &str) -> &'static str {
+pub(crate) fn audit_entry(path: &Path, name: &str) -> &'static str {
     let Some(ext) = managed_filename(name) else { return "unknown"; };
     let Ok(info) = fs::symlink_metadata(path) else { return "unreadable"; };
     if audit_redirected(&info) || !info.is_file() || info.len() > MAX_IMAGE_BYTES as u64 {

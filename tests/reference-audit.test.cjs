@@ -51,3 +51,22 @@ test('operation impact lists distinct other sources and flags incomplete or dirt
   assert.equal(summarizeOperationImpact({...inventory,truncated:true},parsed,empty,'a.md').requiresAck,true);
   assert.equal(unavailableOperationImpact().requiresAck,true);
 });
+
+
+test('recovery provenance and conservative asset classification',async()=>{
+  const {collectWorkspaceReferences,classifyAssetCandidates,summarizeOperationImpact}=await import('../src/app/reference-audit.mjs');
+  const dom=new JSDOM('').window.document;
+  const documents=[{id:'docs/a.md',revision:'r',content:'backup',backupToken:'token'}];
+  const parsed=collectWorkspaceReferences(documents,()=>'<img src="a.assets/i.png">',dom);
+  assert.equal(parsed.groups[0].backupToken,'token');
+  const assets=['p','s','r','c','u'].map(id=>({id:id+'.png',inspection:id==='u'?'unknown':'valid_header'}));
+  const ref=(source,targetId,backupToken)=>({source,targetId,status:'exists',backupToken});
+  const checked={staleDocuments:0,references:[ref('old.md','p.png','token'),ref('a.md','S.png'),ref('b.md','s.png'),ref('a.md','r.png')]};
+  const inventory={documents,assets:assets.slice(0,4),skipped:0,truncated:false};
+  const states=(inv,open=0)=>classifyAssetCandidates(inv,parsed,checked,open).map(r=>r.state);
+  assert.deepEqual(states(inventory),['protected','shared','referenced','candidate']);
+  assert.deepEqual(states({...inventory,assets,skipped:1}),['protected','shared','referenced','uncertain','unsupported']);
+  assert.equal(states(inventory,1)[3],'uncertain');
+  assert.equal(summarizeOperationImpact(inventory,parsed,{staleDocuments:0,references:[ref('a.md','a.md','token')]},'a.md').requiresAck,true);
+  assert.equal(classifyAssetCandidates(inventory,parsed,{...checked,references:[...checked.references,{status:'external',path:'file:///C:/other.png'}]})[3].state,'uncertain');
+});
