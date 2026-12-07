@@ -77,7 +77,7 @@ fn reject_asset_folder(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn source_path(state: &WorkspaceState, root: &str, id: &str) -> Result<PathBuf, String> {
-    if id.is_empty() || id.contains('\\') || id.split('/').any(|segment| !valid_name(segment))
+    if id.is_empty() || id.contains('\\') || id.split('/').any(|segment| !valid_name(segment) || segment.to_ascii_lowercase() == ".sm-recycle")
         || Path::new(id).components().any(|part| !matches!(part, Component::Normal(_))) {
         return Err("文件路径无效，或位于受保护的资源目录内。".into());
     }

@@ -216,6 +216,10 @@ function showFileMenu(event, entry) {
     actions.push(['重命名…', () => fileRename.open({ id: entry.id, root: entry.root || rootFolder?.path })],
       ['移动到目录…', () => fileRename.open({ id: entry.id, root: entry.root || rootFolder?.path }, true)]);
   }
+  if (typeof window.workspaceFiles.recycleDocument === 'function') {
+    if (entry.type === 'file') actions.push(['移入回收站…', () => openRecycle({id:entry.id, root:entry.root || rootFolder?.path})]);
+    actions.push(['工作区回收站…', () => openRecycle({root:entry.root || rootFolder?.path})]);
+  }
   actions.push(
     ['新建 Markdown 文件', () => promptNewMarkdown(directoryId, entry.root || rootFolder?.path)],
     ['复制完整路径', () => window.workspaceFiles.entryAction({ action: 'copy-path', id: entry.id, root: entry.root || rootFolder?.path }).then(unwrap)],
@@ -334,7 +338,7 @@ async function drainOpenFiles() {
   if (!incomingReady || incomingBusy) return;
   // Native opens may contain old file metadata. Leave the native queue intact
   // until the rename dialog closes and its new document identity is applied.
-  if (document.getElementById?.('rename-file-dialog')?.open || document.getElementById?.('asset-migration-dialog')?.open) return;
+  if (document.getElementById?.('rename-file-dialog')?.open || document.getElementById?.('asset-migration-dialog')?.open || document.getElementById?.('recycle-dialog')?.open) return;
   if (document.querySelector('dialog[open]')) {
     incomingBusy = true;
     incomingScheduled = false;
@@ -1357,6 +1361,72 @@ function canRenameFiles() {
     && !pendingOpens && !droppedRequests.length && !composing && !secondary?.composing && !imagePickerBusy && !htmlExportBusy
     && !documents.some(item => item.saving || imagePasteBusy.has(item) || imageDropBusy.has(item));
 }
+// Recycle operations intentionally require closed documents. Retain old
+// assets and never offer permanent deletion in the first implementation.
+let recycleSession = null, recycleBusy = false;
+const recycleDialog = $('recycle-dialog');
+const recycleSelect = $('recycle-record');
+const recycleConfirm = $('recycle-confirm');
+const recycleOpenKeys = () => documents.flatMap(item => item.file?.key ? [item.file.key] : []);
+recycleDialog.addEventListener('cancel', event => { if (recycleBusy) event.preventDefault(); });
+$('recycle-cancel').onclick = () => { if (!recycleBusy) recycleDialog.close(); };
+recycleSelect.onchange = () => { recycleConfirm.disabled = recycleBusy || !recycleSelect.value; };
+async function openRecycle(source) {
+  if (!source.root || !canRenameFiles() || document.querySelector('dialog[open]')) throw new Error('请先完成当前文件操作。');
+  const session = { ...source, preview:null };
+  recycleSession = session;
+  recycleConfirm.disabled = true;
+  recycleSelect.hidden = Boolean(source.id);
+  recycleSelect.replaceChildren();
+  $('recycle-error').textContent = '';
+  $('recycle-description').textContent = source.id ? '检查文档状态…' : '读取回收记录…';
+  recycleConfirm.textContent = source.id ? '确认移入回收站' : '恢复所选文档';
+  recycleDialog.showModal();
+  try {
+    if (source.id) {
+      const preview = unwrap(await window.workspaceFiles.prepareFileRename(source));
+      if (!recycleDialog.open || recycleSession !== session) return;
+      if (recycleOpenKeys().includes(preview.key)) throw new Error('请先保存并关闭该文件的标签页。');
+      session.preview = preview;
+      $('recycle-description').textContent = '将 ' + source.id + ' 移入当前工作区的回收站。原图片目录保留，其他文档的链接可能失效。可恢复，不永久删除。';
+      recycleConfirm.disabled = false;
+    } else {
+      const result = unwrap(await window.workspaceFiles.listRecycledDocuments(source.root));
+      if (!recycleDialog.open || recycleSession !== session) return;
+      for (const record of result.records) {
+        const option = document.createElement('option');
+        option.value = record.token;
+        option.textContent = record.id + ' · ' + new Date(record.createdAt * 1000).toLocaleString();
+        recycleSelect.append(option);
+      }
+      $('recycle-description').textContent = (result.records.length ? '恢复到原位置，禁止覆盖已有文件。' : '没有可恢复文档。') + (result.incomplete ? ' 部分记录未读取，请保留回收目录。' : '');
+      recycleConfirm.disabled = !result.records.length;
+    }
+  } catch (error) { if (recycleDialog.open && recycleSession === session) $('recycle-error').textContent = error.message; }
+}
+recycleConfirm.onclick = async () => {
+  const session = recycleSession;
+  if (!session || recycleBusy || recycleConfirm.disabled || !recycleDialog.open) return;
+  recycleBusy = true; recycleConfirm.disabled = true; recycleSelect.disabled = true; $('recycle-cancel').disabled = true;
+  try {
+    if (!canRenameFiles()) throw new Error('文件状态已变化。');
+    await flushRecovery();
+    if (!canRenameFiles()) throw new Error('文件状态已变化。');
+    const openKeys = recycleOpenKeys();
+    const record = session.id
+      ? unwrap(await window.workspaceFiles.recycleDocument({root:session.root,id:session.id,revision:session.preview.revision,openKeys}))
+      : unwrap(await window.workspaceFiles.restoreRecycledDocument({root:session.root,token:recycleSelect.value,openKeys}));
+    recycleDialog.close();
+    if (rootFolder?.path === session.root) await refreshFolder();
+    $('status').textContent = (session.id ? '已移入回收站 · ' : '已恢复 · ') + record.id;
+  } catch (error) {
+    if (recycleDialog.open) $('recycle-error').textContent = error.message;
+    else showError(error);
+  } finally {
+    recycleBusy = false; recycleSelect.disabled = false; $('recycle-cancel').disabled = false;
+    recycleConfirm.disabled = !recycleDialog.open;
+  }
+};
 const fileRename = bindFileRename({
   dialog: $('rename-file-dialog'), form: $('rename-file-form'), input: $('rename-file-name'),
   error: $('rename-file-error'), cancel: $('rename-file-cancel'), title: $('rename-file-title'),

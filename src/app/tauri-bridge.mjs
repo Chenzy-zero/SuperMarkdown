@@ -64,6 +64,9 @@ if (!window.workspaceFiles && typeof invoke === "function") {
     entryAction: request => call("entry_action", { request }),
     prepareFileRename: request => call("prepare_file_rename", { request }),
     renameFile: request => call("rename_file", { request }),
+    recycleDocument: request => call("recycle_document", { request }),
+    listRecycledDocuments: root => call("list_recycled_documents", { root }),
+    restoreRecycledDocument: request => call("restore_recycled_document", { request }),
     describeLink: request => call("describe_link", { request }),
     activateLink: request => call("activate_link", { request }),
     fileAction: request => call("file_action", { request })

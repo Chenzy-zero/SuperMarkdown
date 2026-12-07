@@ -3,6 +3,7 @@
 mod image_assets;
 mod html_export;
 mod file_rename;
+mod recycle;
 mod asset_migration;
 
 use std::{
@@ -514,6 +515,7 @@ fn list_directory(root: &Path, directory: &Path) -> Result<Vec<DirectoryEntry>, 
         if file_type.is_symlink() { continue; }
         let path = item.path();
         let name = item.file_name().to_string_lossy().into_owned();
+        if name.to_ascii_lowercase() == ".sm-recycle" { continue; }
         let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
         let id = relative.to_string_lossy().replace('\\', "/");
         if file_type.is_dir() {
@@ -1122,6 +1124,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             html_export::export_html, html_export::read_export_image,
             file_rename::prepare_file_rename, file_rename::rename_file,
+            recycle::recycle_document, recycle::list_recycled_documents, recycle::restore_recycled_document,
             asset_migration::preview_asset_migration, asset_migration::copy_asset_migration, asset_migration::rename_asset_migration,
             startup, preferences, choose_folder, open_file, parent_folder, active_folder,
             take_open_files, open_default_apps, save_as, save, reload_encoding, inspect,
