@@ -1,6 +1,7 @@
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
 import { collectImageReferences, formatAssetAudit } from './asset-audit.mjs';
+import { collectWorkspaceReferences, formatWorkspaceReferences } from './reference-audit.mjs';
 import { bindAssetMigration } from './asset-migration.mjs';
 import { bindEncodingMenu } from './encoding-menu.mjs';
 import { bindComparison } from './comparison.mjs';
@@ -219,6 +220,10 @@ function showFileMenu(event, entry) {
   if (typeof window.workspaceFiles.recycleDocument === 'function') {
     if (entry.type === 'file') actions.push(['移入回收站…', () => openRecycle({id:entry.id, root:entry.root || rootFolder?.path})]);
     actions.push(['工作区回收站…', () => openRecycle({root:entry.root || rootFolder?.path})]);
+  }
+  if (typeof window.workspaceFiles.referenceInventory === 'function') {
+    if (entry.type === 'file') actions.push(['检查反向引用…', () => inspectWorkspaceReferences(entry.root || rootFolder?.path, entry.id)]);
+    actions.push(['工作区引用检查…', () => inspectWorkspaceReferences(entry.root || rootFolder?.path)]);
   }
   actions.push(
     ['新建 Markdown 文件', () => promptNewMarkdown(directoryId, entry.root || rootFolder?.path)],
@@ -1545,6 +1550,26 @@ async function exportCurrentHtml() {
   } catch (error) { showError(error); }
   finally { htmlExportBusy = false; }
 }
+
+let referenceAuditSequence = 0;
+async function inspectWorkspaceReferences(root, focusId = null) {
+  const dialog = $('reference-audit-dialog'), report = $('reference-audit-report');
+  if (!root || !engine || !canRenameFiles() || document.querySelector('dialog[open]')) {
+    showError(new Error('请先打开工作区并完成当前文件操作。')); return;
+  }
+  const sequence = ++referenceAuditSequence;
+  const current = () => dialog.open && sequence === referenceAuditSequence;
+  report.textContent = '正在读取已保存的 Markdown 文档…';
+  dialog.showModal();
+  try {
+    const inventory = unwrap(await window.workspaceFiles.referenceInventory(root));
+    if (!current()) return;
+    const parsed = collectWorkspaceReferences(inventory.documents, text => engine.vditor.lute.Md2HTML(text));
+    const checked = unwrap(await window.workspaceFiles.checkWorkspaceReferences({root,groups:parsed.groups}));
+    if (current()) report.textContent = formatWorkspaceReferences(inventory,parsed,checked,focusId);
+  } catch (error) { if (current()) report.textContent = error.message || String(error); }
+}
+$('reference-audit-close').onclick = () => $('reference-audit-dialog').close();
 
 let auditSequence = 0;
 $('asset-audit-close').onclick = () => $('asset-audit-dialog').close();

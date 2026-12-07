@@ -4,6 +4,7 @@ mod image_assets;
 mod html_export;
 mod file_rename;
 mod recycle;
+mod reference_audit;
 mod asset_migration;
 
 use std::{
@@ -1130,6 +1131,7 @@ fn main() {
             html_export::export_html, html_export::read_export_image,
             file_rename::prepare_file_rename, file_rename::rename_file,
             recycle::recycle_document, recycle::list_recycled_documents, recycle::restore_recycled_document,
+            reference_audit::reference_inventory, reference_audit::check_workspace_references,
             asset_migration::preview_asset_migration, asset_migration::copy_asset_migration, asset_migration::rename_asset_migration,
             startup, preferences, choose_folder, open_file, parent_folder, active_folder,
             take_open_files, open_default_apps, save_as, save, reload_encoding, inspect,
