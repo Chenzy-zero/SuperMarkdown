@@ -1396,10 +1396,11 @@ async function openRecycle(source) {
       for (const record of result.records) {
         const option = document.createElement('option');
         option.value = record.token;
-        option.textContent = record.id + ' · ' + new Date(record.createdAt * 1000).toLocaleString();
+        const kind = {delete:'删除',rename:'重命名备份',move:'移动备份'}[record.kind] || '删除';
+        option.textContent = '[' + kind + '] ' + record.id + (record.successorId ? ' → ' + record.successorId : '') + ' · ' + new Date(record.createdAt * 1000).toLocaleString();
         recycleSelect.append(option);
       }
-      $('recycle-description').textContent = (result.records.length ? '恢复到原位置，禁止覆盖已有文件。' : '没有可恢复文档。') + (result.incomplete ? ' 部分记录未读取，请保留回收目录。' : '');
+      $('recycle-description').textContent = (result.records.length ? '恢复到原位置，禁止覆盖已有文件；迁移后的新文档不会删除或回退。' : '没有可恢复文档。') + (result.incomplete ? ' 部分记录未读取（异常记录 ' + (result.invalidCount || 0) + ' 项），请保留回收目录。' : '');
       recycleConfirm.disabled = !result.records.length;
     }
   } catch (error) { if (recycleDialog.open && recycleSession === session) $('recycle-error').textContent = error.message; }
@@ -1413,6 +1414,7 @@ recycleConfirm.onclick = async () => {
     await flushRecovery();
     if (!canRenameFiles()) throw new Error('文件状态已变化。');
     const openKeys = recycleOpenKeys();
+    if (session.id && openKeys.includes(session.preview.key)) throw new Error('请先关闭该文件的标签页。');
     const record = session.id
       ? unwrap(await window.workspaceFiles.recycleDocument({root:session.root,id:session.id,revision:session.preview.revision,openKeys}))
       : unwrap(await window.workspaceFiles.restoreRecycledDocument({root:session.root,token:recycleSelect.value,openKeys}));

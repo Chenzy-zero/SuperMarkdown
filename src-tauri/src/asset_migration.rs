@@ -339,13 +339,25 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
                     .to_string_lossy().replace('\\', "/");
                 Ok::<_, String>((id, crate::path_string(root), crate::path_string(dir)))
             }).transpose()?;
-            // The original is retained under a unique sibling directory.
-            // Its relative links are restored by moving it back to its
-            // original location. Never delete the original or its assets.
-            safe_existing(&staging, true)?;
-            let backup = staging.join(p.source.file_name().ok_or("原文档名称无效。")?);
-            absent(&backup)?;
+            // Record the original in the shared recovery journal before
+            // retiring it. The source assets and successor stay untouched.
+            let recovery_root = if let Some(root) = &request.root {
+                crate::resolve_path(state, "", root)?.0
+            } else {
+                doc.as_ref().ok_or("原文档工作区不可用。")?.root.clone()
+            };
+            let source_id = p.source.strip_prefix(&recovery_root).map_err(|_| "原文档超出工作区。")?
+                .to_string_lossy().replace('\\', "/");
+            let successor_id = p.target.strip_prefix(&recovery_root).map_err(|_| "迁移目标超出工作区。")?
+                .to_string_lossy().replace('\\', "/");
+            let original = bounded_read(&p.source, MAX_FILE_BYTES as usize)?;
+            if revision_of(&original) != request.revision { return Err("原文档发生变化。".into()); }
+            let kind = if p.destination.is_some() { crate::recycle::RecoveryKind::Move } else { crate::recycle::RecoveryKind::Rename };
+            let (_, backup) = crate::recycle::prepare_backup(&recovery_root, &source_id, &original, kind, Some(successor_id))?;
             let backup_path = crate::path_string(&backup);
+            if revision_of(&bounded_read(&p.source, MAX_FILE_BYTES as usize)?) != request.revision {
+                return Err("原文档在写入备份记录后发生变化。".into());
+            }
             rename_no_replace(&p.source, &backup)?;
             // No fallible filesystem operation after retiring the original.
             if let Some(mut doc) = doc {
@@ -363,6 +375,7 @@ fn execute(state: &WorkspaceState, request: MigrationRequest) -> Result<Migratio
             outcome.content = content;
             outcome.renamed = true;
             outcome.backup_path = Some(backup_path);
+            let _ = fs::remove_dir(&staging);
             Ok(())
         })();
         if let Err(error) = retirement {
@@ -478,6 +491,15 @@ mod tests {
         assert!(root.join("新 名.assets").join(IMAGE).exists());
         assert_eq!(crate::revision_of(&fs::read(root.join("新 名.md")).unwrap()), outcome.revision);
         assert!(outcome.content.contains(&encoded_folder("新 名.assets")));
+        crate::add_known_root(&state, &root).unwrap();
+        let records = crate::recycle::list_records(&state, &crate::path_string(&root)).unwrap().records;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind, crate::recycle::RecoveryKind::Rename);
+        crate::recycle::restore(&state, crate::recycle::RestoreRequest {
+            root: crate::path_string(&root), token: records[0].token.clone(), open_keys: vec![],
+        }).unwrap();
+        assert_eq!(fs::read(root.join("a.md")).unwrap(), original);
+        assert!(root.join("新 名.md").exists());
         {
             let opened = state.opened_files.lock().unwrap();
             assert!(!opened.contains_key(&old_key));
@@ -557,6 +579,14 @@ mod tests {
         assert_eq!(fs::read(result.backup_path.unwrap()).unwrap(), original);
         assert_eq!(fs::read(root.join("中文/a.assets").join(IMAGE)).unwrap(), fs::read(root.join("a.assets").join(IMAGE)).unwrap());
         assert!(!root.join("a.md").exists());
+        let records = crate::recycle::list_records(&state, &crate::path_string(&root)).unwrap().records;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind, crate::recycle::RecoveryKind::Move);
+        crate::recycle::restore(&state, crate::recycle::RestoreRequest {
+            root: crate::path_string(&root), token: records[0].token.clone(), open_keys: vec![],
+        }).unwrap();
+        assert_eq!(fs::read(root.join("a.md")).unwrap(), original);
+        assert!(root.join("中文/a.md").exists());
         let opened = state.opened_files.lock().unwrap();
         assert!(!opened.contains_key(&old_key));
         assert_eq!(opened.get(&result.key).unwrap().path, root.join("中文/a.md"));

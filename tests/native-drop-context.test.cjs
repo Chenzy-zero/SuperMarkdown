@@ -233,3 +233,17 @@ test('native open queue waits until image migration applies its identity', async
   assert.equal(f.results.length, 0);
   assert.equal(f.opened.length, 1);
 });
+
+test('native open queue waits until recycle or restore applies the result', async () => {
+  const f = fixture();
+  const dialog = { open: true };
+  f.context.document.getElementById = id => id === 'recycle-dialog' ? dialog : null;
+  f.results.push({ file: { key: 'old' } });
+  await f.context.receiveOpenFiles({});
+  assert.equal(f.results.length, 1);
+  assert.equal(f.opened.length, 0);
+  dialog.open = false;
+  await f.context.drainOpenFiles();
+  assert.equal(f.results.length, 0);
+  assert.equal(f.opened.length, 1);
+});

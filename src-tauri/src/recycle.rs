@@ -15,6 +15,7 @@ pub(crate) fn reject_protected(path: &Path) -> Result<(), String> {
 }
 const MAX_RECORD: u64 = 64 * 1024;
 const MAX_LIST: usize = 512;
+const MAX_SCAN: usize = 4096;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,20 +27,33 @@ pub(crate) struct DeleteRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RestoreRequest {
-    root: String, token: String,
+    pub(crate) root: String, pub(crate) token: String,
     #[serde(default)]
-    open_keys: Vec<String>,
+    pub(crate) open_keys: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Record {
-    token: String, id: String, revision: String, bytes: usize,
+    pub(crate) token: String, id: String, revision: String, bytes: usize,
     created_at: u64,
+    #[serde(default)]
+    pub(crate) kind: RecoveryKind,
+    #[serde(default)]
+    successor_id: Option<String>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RecoveryKind {
+    #[default]
+    Delete,
+    Rename,
+    Move,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RecycleList {
-    records: Vec<Record>, incomplete: bool,
+    pub(crate) records: Vec<Record>, incomplete: bool,
+    invalid_count: usize,
 }
 
 fn directory(path: &Path) -> Result<(), String> {
@@ -104,7 +118,45 @@ fn record_at(entry: &Path, token: &str) -> Result<Record, String> {
         || !record.revision.bytes().all(|b| b.is_ascii_hexdigit()) || record.bytes as u64 > MAX_FILE_BYTES {
         return Err("回收记录内容无效。".into());
     }
+    if match record.kind {
+        RecoveryKind::Delete => record.successor_id.is_some(),
+        _ => record.successor_id.as_ref().is_none_or(|id| !valid_id(id) || id == &record.id),
+    } {
+        return Err("回收记录操作类型或迁移目标无效。".into());
+    }
     Ok(record)
+}
+
+// Caller owns file_identity. Persist the record first, then let the caller
+// move the source with the same no-replace primitive. No cleanup of failed
+// records containing data. Both delete and asset migration use this journal.
+pub(crate) fn prepare_backup(root: &Path, id: &str, bytes: &[u8], kind: RecoveryKind, successor_id: Option<String>) -> Result<(Record, PathBuf), String> {
+    if !valid_id(id) || bytes.len() as u64 > MAX_FILE_BYTES
+        || match kind {
+            RecoveryKind::Delete => successor_id.is_some(),
+            _ => successor_id.as_ref().is_none_or(|s| !valid_id(s) || s == id),
+        } {
+        return Err("备份路径或操作类型无效。".into());
+    }
+    directory(root)?;
+    let folder = recycle_folder(root, true)?.ok_or("回收目录不可用。")?;
+    let token = Uuid::new_v4().to_string();
+    let entry = folder.join(&token);
+    fs::create_dir(&entry).map_err(|e| e.to_string())?;
+    directory(&entry)?;
+    let record = Record {
+        token, id: id.to_string(), revision: revision_of(bytes),
+        bytes: bytes.len(), kind, successor_id,
+        created_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?.as_secs(),
+    };
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(entry.join("record.json"))
+        .map_err(|e| e.to_string())?;
+    file.write_all(&serde_json::to_vec(&record).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    drop(file);
+    directory(&entry)?;
+    Ok((record, entry.join("document")))
 }
 fn delete(state: &WorkspaceState, request: DeleteRequest) -> Result<Record, String> {
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
@@ -120,46 +172,28 @@ fn delete(state: &WorkspaceState, request: DeleteRequest) -> Result<Record, Stri
     let bytes = read_file(&source, MAX_FILE_BYTES)?;
     decode_text(&bytes)?;
     if revision_of(&bytes) != request.revision { return Err("文件已变化，请重新预检。".into()); }
-    let folder = recycle_folder(&root, true)?.ok_or("回收目录不可用。")?;
-    let token = Uuid::new_v4().to_string();
-    let entry = folder.join(&token);
-    fs::create_dir(&entry).map_err(|e| e.to_string())?;
-    directory(&entry)?;
-    let record = Record {
-        token, id: request.id.clone(), revision: request.revision,
-        bytes: bytes.len(),
-        created_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?.as_secs(),
-    };
-    // Write and sync recovery metadata BEFORE moving the document. A crash
-    // before publication leaves only an incomplete record, never lost data.
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(entry.join("record.json"))
-        .map_err(|e| e.to_string())?;
-    file.write_all(&serde_json::to_vec(&record).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
-    drop(file);
-    directory(&entry)?;
+    let (record, stored) = prepare_backup(&root, &request.id, &bytes, RecoveryKind::Delete, None)?;
     if source_path(state, &request.root, &request.id)? != source
         || revision_of(&read_file(&source, MAX_FILE_BYTES)?) != record.revision {
         return Err("文件在回收前发生变化；原文件保留。".into());
     }
-    rename_no_replace(&source, &entry.join("document")).map_err(|e| format!("移入回收站失败，原文件保留：{e}"))?;
+    rename_no_replace(&source, &stored).map_err(|e| format!("移入回收站失败，原文件保留：{e}"))?;
     opened.remove(&key);
     Ok(record)
 }
-fn list_records(state: &WorkspaceState, root: &str) -> Result<RecycleList, String> {
+pub(crate) fn list_records(state: &WorkspaceState, root: &str) -> Result<RecycleList, String> {
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
     let root = root_path(state, root)?;
-    let mut result = RecycleList { records: Vec::new(), incomplete: false };
+    let mut result = RecycleList { records: Vec::new(), incomplete: false, invalid_count: 0 };
     let Some(folder) = recycle_folder(&root, false)? else { return Ok(result); };
     for (i, entry) in fs::read_dir(folder).map_err(|e| e.to_string())?.enumerate() {
-        if i >= MAX_LIST { result.incomplete = true; break; }
-        let Ok(entry) = entry else { result.incomplete = true; continue; };
+        if i >= MAX_SCAN { result.incomplete = true; break; }
+        let Ok(entry) = entry else { result.incomplete = true; result.invalid_count += 1; continue; };
         let token = entry.file_name().to_string_lossy().into_owned();
         let checked = (|| -> Result<Option<Record>, String> {
             let record = record_at(&entry.path(), &token)?;
             match fs::symlink_metadata(entry.path().join("document")) {
-                Ok(info) if info.is_file() && !redirected(&info) => Ok(Some(record)),
+                Ok(info) if info.is_file() && !redirected(&info) && info.len() == record.bytes as u64 => Ok(Some(record)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 _ => Err("回收内容不安全。".into()),
             }
@@ -168,13 +202,14 @@ fn list_records(state: &WorkspaceState, root: &str) -> Result<RecycleList, Strin
             Ok(Some(record)) => result.records.push(record),
             // Retain metadata for interrupted or already-restored records.
             Ok(None) => {},
-            Err(_) => result.incomplete = true,
+            Err(_) => { result.incomplete = true; result.invalid_count += 1; },
         }
     }
     result.records.sort_by(|a,b| b.created_at.cmp(&a.created_at).then_with(|| a.token.cmp(&b.token)));
+    if result.records.len() > MAX_LIST { result.records.truncate(MAX_LIST); result.incomplete = true; }
     Ok(result)
 }
-fn restore(state: &WorkspaceState, request: RestoreRequest) -> Result<Record, String> {
+pub(crate) fn restore(state: &WorkspaceState, request: RestoreRequest) -> Result<Record, String> {
     let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
     if !cfg!(windows) { return Err("当前仅支持 Windows 原生无覆盖恢复。".into()); }
     if !token_valid(&request.token) { return Err("回收记录编号无效。".into()); }
@@ -228,6 +263,30 @@ mod tests {
         assert!(!token_valid("../outside"));
         assert!(protected_path(Path::new("root/.SM-RECYCLE/item/document")));
         assert!(!protected_path(Path::new("root/.sm-recycle-notes/a.md")));
+    }
+    #[test]
+    fn legacy_records_deserialize_and_invalid_records_are_reported() {
+        let root = std::env::temp_dir().join(format!("sm-recycle-test-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let state = WorkspaceState::default();
+        crate::add_known_root(&state, &root).unwrap();
+        let (record, stored) = prepare_backup(&root,"a.md",b"old",RecoveryKind::Delete,None).unwrap();
+        let json = stored.with_file_name("record.json");
+        let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+        legacy.as_object_mut().unwrap().remove("kind");
+        legacy.as_object_mut().unwrap().remove("successorId");
+        fs::write(&json, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        fs::write(&stored,b"old").unwrap();
+        assert_eq!(record_at(stored.parent().unwrap(),&record.token).unwrap().kind,RecoveryKind::Delete);
+        fs::write(root.join(FOLDER).join("unknown"),b"bad").unwrap();
+        let result = list_records(&state,&path_string(&root)).unwrap();
+        assert_eq!(result.records.len(),1);
+        assert!(result.incomplete);
+        assert_eq!(result.invalid_count,1);
+        fs::write(&stored,b"longer").unwrap();
+        assert!(list_records(&state,&path_string(&root)).unwrap().records.is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
     #[cfg(windows)]
     #[test]
