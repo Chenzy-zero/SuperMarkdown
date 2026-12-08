@@ -380,3 +380,11 @@ main { border-radius:12px 12px 0 0; }
 .replace-row input { flex:1 1 180px; min-width:100px; max-width:390px; padding:7px 9px; font:inherit; font-size:13px; color:var(--text,#24332d); border:1px solid var(--border,#dce4d8); border-radius:6px; background:var(--surface-2,#fff); }
 .replace-row button { font-size:13px; min-height:30px; }
 #replace-note { color:var(--muted,#758076); flex:1 1 300px; line-height:1.5; overflow-wrap:anywhere; }
+
+/* Isolated print preview. */
+#print-dialog { width:min(1080px,96vw); height:min(900px,94vh); max-width:96vw; max-height:94vh; padding:12px; display:none; }
+#print-dialog[open] { display:flex; flex-direction:column; gap:8px; }
+.print-toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.print-toolbar strong { flex:1; min-width:120px; }
+#print-note { margin:0; font-size:12px; }
+#print-frame { flex:1; min-height:0; width:100%; border:1px solid #cbd5e1; background:#fff; }

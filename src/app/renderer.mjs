@@ -1,5 +1,6 @@
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
+import { bindPrintPreview } from './print-preview.mjs';
 import { bindEncodingMenu } from './encoding-menu.mjs';
 import { bindComparison } from './comparison.mjs';
 import { bindFindPanel } from './find-panel.mjs';
@@ -1377,9 +1378,13 @@ $('parent-folder').onclick = async () => {
   finally { $('parent-folder').disabled = !rootFolder || /^[A-Za-z]:[\\/]?$/.test(rootFolder.path) || rootFolder.path === '/'; }
 };
 let htmlExportBusy = false;
-async function exportCurrentHtml() {
+const printPreview = bindPrintPreview({ dialog: $('print-dialog'), frame: $('print-frame'),
+  paper: $('print-paper'), margin: $('print-margin'), title: $('print-title'),
+  note: $('print-note'), confirm: $('print-confirm'), close: $('print-close'), onError: showError });
+async function exportCurrentHtml(intent = 'html') {
   const item = focusedDoc();
-  if (!item || item.kind !== 'markdown' || htmlExportBusy || composing || secondary?.composing) return;
+  if (!item || item.kind !== 'markdown' || htmlExportBusy || composing || secondary?.composing
+    || (intent !== 'html' && document.querySelector('dialog[open]'))) return;
   htmlExportBusy = true;
   try {
     const right = activePane === 'right';
@@ -1393,10 +1398,16 @@ async function exportCurrentHtml() {
       markdown = preserveUnchangedTables(markdown, preserveProtectedBlocks(markdown, viewEngine.getValue())).replace(/\r?\n/g, item.lineEnding || '\n');
     }
     const snapshot = { markdown, title: item.name, documentKey: item.file?.key };
-    const exported = await buildStandaloneHtml({ ...snapshot,
+    const build = printOptions => buildStandaloneHtml({ ...snapshot,
       renderMarkdown: text => engine.vditor.lute.Md2HTML(text),
-      readImage: request => window.workspaceFiles.readExportImage(request), highlight: window.hljs,
+      readImage: request => window.workspaceFiles.readExportImage(request), highlight: window.hljs, printOptions,
     });
+    if (intent !== 'html') {
+      const exported = await build({paper:'A4',margin:'normal'});
+      printPreview.open({ ...exported, title: snapshot.title, intent });
+      return;
+    }
+    const exported = await build(null);
     const target = unwrap(await window.workspaceFiles.exportHtml({ name: snapshot.title, html: exported.html }));
     $('status').textContent = target ? '已导出 HTML：' + target + (exported.warnings.length ? ' · ' + exported.warnings.join(' ') : '') : '已取消 HTML 导出。';
   } catch (error) { showError(error); }
@@ -1413,7 +1424,7 @@ workbench = bindWorkbench({ preferences: startup.preferences, setMode, setLayout
   getDocument: focusedDoc, getMode: () => activePane === 'right' ? secondary?.mode : mode,
   compareFiles: () => comparison.open(), canCompare: () => !$('compare-files').disabled,
   getLayout: () => layout, closeCurrent: () => focusedDoc() && closeDocuments([focusedDoc().key]),
-  exportHtml: exportCurrentHtml,
+  exportHtml: exportCurrentHtml, printDocument: () => exportCurrentHtml('print'), exportPdf: () => exportCurrentHtml('pdf'),
   findCurrent: () => findPanel?.open(), replaceCurrent: () => findPanel?.openReplace(), onError: showError });
 
 findPanel = bindFindPanel({

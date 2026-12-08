@@ -82,7 +82,7 @@ test('export snapshots unsaved source without altering history, baseline or iden
       source: { value: '# 未保存\n正文' }, engine: { vditor: { lute: { Md2HTML: value => value } } },
       window: { workspaceFiles: { readExportImage() {}, exportHtml: async request => { requests.push(request); if (outcome === 'failure') throw new Error('disk denied'); return outcome === 'cancel' ? null : '/chosen/中文.html'; } } },
       buildStandaloneHtml: async snapshot => { requests.push(snapshot); await paused; return { html: '<html>original snapshot</html>', warnings: [] }; },
-      unwrap: value => value, $: () => status, showError: error => errors.push(error) };
+      bindPrintPreview: () => ({}), unwrap: value => value, $: () => status, showError: error => errors.push(error) };
     vm.createContext(context); vm.runInContext(code, context);
     const exporting = context.exportCurrentHtml();
     active = { ...original, name: 'B.md', file: { key: 'B' } }; finish(); await exporting;

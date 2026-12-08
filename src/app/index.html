@@ -91,5 +91,6 @@
   </dialog>
   <dialog id="file-conflict" aria-labelledby="conflict-title"><h3 id="conflict-title">磁盘文件已变化</h3><p id="conflict-message"></p><div class="dialog-actions"><button id="conflict-cancel">取消</button><button id="conflict-reload">重新载入</button><button id="conflict-save-as">另存为</button></div></dialog>
   <dialog id="recovery-dialog" aria-labelledby="recovery-title"><h3 id="recovery-title">恢复未保存内容</h3><p id="recovery-message"></p><div class="dialog-actions"><button id="recovery-discard">放弃草稿</button><button id="recovery-restore" autofocus>恢复</button></div></dialog>
+  <dialog id="print-dialog" aria-labelledby="print-title"><div class="print-toolbar"><strong id="print-title">打印预览</strong><label for="print-paper">纸张</label><select id="print-paper"><option value="A4">A4</option><option value="Letter">Letter</option></select><label for="print-margin">页边距</label><select id="print-margin"><option value="normal">标准</option><option value="narrow">窄</option><option value="wide">宽</option></select><button id="print-confirm" type="button" disabled>打开打印对话框</button><button id="print-close" type="button">返回编辑</button></div><p id="print-note" role="status"></p><iframe id="print-frame" title="只读打印内容" sandbox="allow-same-origin allow-modals" referrerpolicy="no-referrer"></iframe></dialog>
 </body>
 </html>
