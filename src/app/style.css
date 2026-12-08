@@ -380,3 +380,5 @@ main { border-radius:12px 12px 0 0; }
 .replace-row input { flex:1 1 180px; min-width:100px; max-width:390px; padding:7px 9px; font:inherit; font-size:13px; color:var(--text,#24332d); border:1px solid var(--border,#dce4d8); border-radius:6px; background:var(--surface-2,#fff); }
 .replace-row button { font-size:13px; min-height:30px; }
 #replace-note { color:var(--muted,#758076); flex:1 1 300px; line-height:1.5; overflow-wrap:anywhere; }
+
+#recent-dialog{width:min(720px,94vw);max-height:85vh}#recent-list{max-height:52vh;overflow:auto}.recent-entry{display:flex;gap:8px;align-items:center;border-bottom:1px solid #8883;padding:6px 0}.recent-open{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.recent-remove{flex-shrink:0}#recent-note{font-size:12px;overflow-wrap:anywhere}

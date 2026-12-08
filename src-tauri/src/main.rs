@@ -2,6 +2,7 @@
 
 mod image_assets;
 mod html_export;
+mod session;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -1096,9 +1097,11 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(WorkspaceState::default())
+        .manage(session::SessionState::default())
         .manage(CloseState::default())
         .invoke_handler(tauri::generate_handler![
             html_export::export_html, html_export::read_export_image,
+            session::recent_list, session::recent_record, session::recent_remove, session::recent_clear, session::recent_open,
             startup, preferences, choose_folder, open_file, parent_folder, active_folder,
             take_open_files, open_default_apps, save_as, save, reload_encoding, inspect,
             list, read, create_markdown, entry_action, file_action, describe_link,

@@ -1,5 +1,6 @@
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
+import { bindRecentHistory } from './recent-history.mjs';
 import { bindEncodingMenu } from './encoding-menu.mjs';
 import { bindComparison } from './comparison.mjs';
 import { bindFindPanel } from './find-panel.mjs';
@@ -78,7 +79,7 @@ let newFileSide = 'left';
 const source = $('source');
 SuperMarkdownCode.attach(source);
 SuperMarkdownCode.attach($('right-source'));
-let workbench, encodingMenu, comparison, findPanel;
+let workbench, encodingMenu, comparison, findPanel, recentHistory;
 const doc = () => documents[activeIndex];
 const focusedDoc = () => activePane === 'right' ? secondary?.document : doc();
 const richRoot = () => document.querySelector('.vditor-wysiwyg > .vditor-reset');
@@ -289,6 +290,7 @@ function jumpToFragment(fragment, side = 'left') {
 }
 
 function acceptFile(file, side = 'left') {
+  recentHistory?.record('file', file.key);
   let index = documents.findIndex(item => item.key === file.key);
   if (index < 0) {
     index = documents.length;
@@ -467,6 +469,7 @@ async function saveDocument(item = focusedDoc(), saveAs = false, format = null) 
       if (!result) return false;
       const oldKey = item.key, oldKind = item.kind;
       item.key = result.key; item.file = result; item.name = result.name; item.savedText = snapshot;
+      recentHistory?.record('file', result.key);
       item.kind = result.kind; item.externalChanged = false; item.missing = false; item.history.closeGroup();
       if (secondary?.key === oldKey) {
         const state = secondary.states.get(oldKey); if (state) secondary.states.set(item.key, state);
@@ -975,6 +978,7 @@ async function chooseFolder() {
 }
 
 function applyFolder(folder, { reveal = true } = {}) {
+  recentHistory?.record('folder', folder.path);
   rootFolder = folder;
   $('refresh-folder').disabled = false;
   $('new-markdown').disabled = false;
@@ -1408,12 +1412,15 @@ encodingMenu = bindEncodingMenu({ current: focusedDoc, capture: captureBoth, isD
   convert: (item, format) => saveDocument(item, false, format),
   reload: async (item, encoding) => { const file = unwrap(await window.workspaceFiles.reloadEncoding({ key: item.file.key, encoding })); applyDisk(item, file); await flushRecovery(); }, onError: showError });
 comparison = bindComparison({ pair: () => layout === 'files' ? [doc(), secondary?.document] : [], capture: captureBoth, onError: showError });
+recentHistory = bindRecentHistory({ host: window.workspaceFiles, dialog: $('recent-dialog'), list: $('recent-list'),
+  note: $('recent-note'), clear: $('recent-clear'), close: $('recent-close'), onError: showError,
+  accept: result => acceptExternal(result) });
 workbench = bindWorkbench({ preferences: startup.preferences, setMode, setLayout,
   getEditor: () => (activePane === 'right' ? $('right-source') : source).codeEditor,
   getDocument: focusedDoc, getMode: () => activePane === 'right' ? secondary?.mode : mode,
   compareFiles: () => comparison.open(), canCompare: () => !$('compare-files').disabled,
   getLayout: () => layout, closeCurrent: () => focusedDoc() && closeDocuments([focusedDoc().key]),
-  exportHtml: exportCurrentHtml,
+  exportHtml: exportCurrentHtml, openRecent: () => recentHistory.open(),
   findCurrent: () => findPanel?.open(), replaceCurrent: () => findPanel?.openReplace(), onError: showError });
 
 findPanel = bindFindPanel({
