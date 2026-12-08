@@ -5,3 +5,10 @@
 复用 #11 buildStandaloneHtml 的白名单静态 DOM、图片内联、资源限制及离线 CSS；不维护第二套 Markdown 解析，不使用外部浏览器、云转换或在线字体。Windows WebView2 支持打印对话框与 PrintToPdf，Tauri 文档建议 Windows 使用 window.print()，Rust WebviewWindow::print 在 wry 仅 macOS 支持（参考 https://learn.microsoft.com/en-us/microsoft-edge/webview2/how-to/print 与 https://docs.rs/tauri/latest/tauri/webview/struct.WebviewWindow.html）。
 
 本阶段仅实现只读打印内容 iframe（sandbox allow-same-origin allow-modals，无脚本），从固定 HTML 快照切换 A4/Letter 和三档页边距；拦截预览导航、等待图片解码和字体就绪，显式按钮触发 iframe window.print()。原文档/保存基线/历史不变；取消预览释放快照。打印 CSS 针对标题、长代码、宽表、图片和重复表头，最终分页及页码仍由打印界面决定。仅打印界面选择 PDF 打印机/另存为 PDF，不能报告 PDF 保存成功、路径或取消状态，不宣称已实现原生直接 PDF 导出。实际 WebView2 iframe 打印、字体嵌入/中文可复制、长文/图片分页与链接须 Windows 真机验证；下一阶段评估隔离 WebView2 PrintToPdf 直接保存、输出授权及失败保护。未引入新依赖或修改现有版本。
+
+
+## 第二阶段：WebView2 原生直接导出
+
+复用已锁定的 webview2-com 0.39.1 / windows-core 0.62.2，新增 Rust 命令从主窗口接受固定 HTML 快照及枚举纸张/边距。独立隐藏 WebView 使用一次性自定义协议、请求标签及路径匹配、no-store、强制 CSP 响应头及禁脚本，限制导航和新窗口，不加载编辑器或外部资源；等待对应页面完成加载再调用 ICoreWebView2_7::PrintToPdf（环境6创建设置）。COM 仅在 WebView UI 线程使用，后台阻塞任务等待加载/打印回调（60/120s），应用内全局单任务，关闭隐藏窗口不触发编辑器恢复。保存对话框只允许新 .pdf，先在目标父目录独占暂存，再检查大小、PDF 文件头/EOF、sync 及 Windows 无覆盖发布；已有目标或失败保留原文件，不使用 COPY_ALLOWED。取消保存返回 None，真实成功返回路径。失败清理限于已确认的暂存文件/空目录，异常退出可能留有暂存内容。现阶段不提供覆盖已有 PDF，默认不打印 URL/页眉页脚，页码策略及最终排版待验证。CSP/隔离不等同于对任意恶意本地进程的防护。需要 Windows CI 及真实 WebView2 回调、中文复制、链接、页面加载、长文和离线人工验收。
+
+参考：https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_7 与 https://docs.rs/tauri/2.12.7/x86_64-pc-windows-msvc/tauri/webview/struct.PlatformWebview.html 。

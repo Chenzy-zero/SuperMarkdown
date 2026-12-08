@@ -1380,7 +1380,8 @@ $('parent-folder').onclick = async () => {
 let htmlExportBusy = false;
 const printPreview = bindPrintPreview({ dialog: $('print-dialog'), frame: $('print-frame'),
   paper: $('print-paper'), margin: $('print-margin'), title: $('print-title'),
-  note: $('print-note'), confirm: $('print-confirm'), close: $('print-close'), onError: showError });
+  note: $('print-note'), confirm: $('print-confirm'), close: $('print-close'), onError: showError,
+  exportPdf: typeof window.workspaceFiles.exportPdf === 'function' ? async request => unwrap(await window.workspaceFiles.exportPdf(request)) : null });
 async function exportCurrentHtml(intent = 'html') {
   const item = focusedDoc();
   if (!item || item.kind !== 'markdown' || htmlExportBusy || composing || secondary?.composing

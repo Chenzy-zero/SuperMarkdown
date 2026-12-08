@@ -2,6 +2,7 @@
 
 mod image_assets;
 mod html_export;
+mod pdf_export;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -1097,8 +1098,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(WorkspaceState::default())
         .manage(CloseState::default())
+        .manage(pdf_export::PdfState::default())
+        .register_uri_scheme_protocol("smpdf", pdf_export::document_response)
         .invoke_handler(tauri::generate_handler![
-            html_export::export_html, html_export::read_export_image,
+            html_export::export_html, html_export::read_export_image, pdf_export::export_pdf,
             startup, preferences, choose_folder, open_file, parent_folder, active_folder,
             take_open_files, open_default_apps, save_as, save, reload_encoding, inspect,
             list, read, create_markdown, entry_action, file_action, describe_link,
@@ -1111,7 +1114,9 @@ fn main() {
             app.state::<WorkspaceState>().queue_paths(initial_paths());
             Ok(())
         })
-        .on_window_event(|window, event| match event {
+        .on_window_event(|window, event| {
+            if window.label() != "main" { return; }
+            match event {
             WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<CloseState>();
                 if !state.approved.swap(false, Ordering::SeqCst) {
@@ -1129,6 +1134,7 @@ fn main() {
                 }));
             }
             _ => {}
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running SuperMarkdown Tauri POC");
