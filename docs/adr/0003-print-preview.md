@@ -12,3 +12,8 @@
 复用已锁定的 webview2-com 0.39.1 / windows-core 0.62.2，新增 Rust 命令从主窗口接受固定 HTML 快照及枚举纸张/边距。独立隐藏 WebView 使用一次性自定义协议、请求标签及路径匹配、no-store、强制 CSP 响应头及禁脚本，限制导航和新窗口，不加载编辑器或外部资源；等待对应页面完成加载再调用 ICoreWebView2_7::PrintToPdf（环境6创建设置）。COM 仅在 WebView UI 线程使用，后台阻塞任务等待加载/打印回调（60/120s），应用内全局单任务，关闭隐藏窗口不触发编辑器恢复。保存对话框只允许新 .pdf，先在目标父目录独占暂存，再检查大小、PDF 文件头/EOF、sync 及 Windows 无覆盖发布；已有目标或失败保留原文件，不使用 COPY_ALLOWED。取消保存返回 None，真实成功返回路径。失败清理限于已确认的暂存文件/空目录，异常退出可能留有暂存内容。现阶段不提供覆盖已有 PDF，默认不打印 URL/页眉页脚，页码策略及最终排版待验证。CSP/隔离不等同于对任意恶意本地进程的防护。需要 Windows CI 及真实 WebView2 回调、中文复制、链接、页面加载、长文和离线人工验收。
 
 参考：https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_7 与 https://docs.rs/tauri/2.12.7/x86_64-pc-windows-msvc/tauri/webview/struct.PlatformWebview.html 。
+
+
+## 第三阶段：稳定性与标准验收样本
+
+上一阶段 Windows CI 47963766644 完整成功。主窗口关闭请求在原生 PDF busy 期间拒绝；预览提交绑定已完成加载的 generation，错误/取消独立反馈，重复点击与过期图片解码回归。PDF EOF 必须位于尾部（允许尾随空白/NUL）；失败/超时保留独占暂存，不主动删除可能仍由 WebView 写入或被替换的文件，成功仅尝试移除空暂存目录。按纸张实际高度与边距计算图片最大高度，增加中文字体回退与长内容折行，默认不添加页眉/页脚；独立页码未实现。提供 5594 汉字长文、三张图片的离线生成脚本、两张长表、代码及18项真机验收清单。测试样本图片需在 Windows 运行脚本生成；本轮不宣称真实 PDF 效果已通过。

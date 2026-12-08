@@ -1118,6 +1118,10 @@ fn main() {
             if window.label() != "main" { return; }
             match event {
             WindowEvent::CloseRequested { api, .. } => {
+                if window.state::<pdf_export::PdfState>().is_busy() {
+                    api.prevent_close();
+                    return;
+                }
                 let state = window.state::<CloseState>();
                 if !state.approved.swap(false, Ordering::SeqCst) {
                     api.prevent_close();

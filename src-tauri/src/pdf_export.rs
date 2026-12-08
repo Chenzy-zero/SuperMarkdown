@@ -10,6 +10,9 @@ pub(crate) struct PdfState {
     busy: AtomicBool,
     document: Mutex<Option<PrintDocument>>,
 }
+impl PdfState {
+    pub(crate) fn is_busy(&self) -> bool { self.busy.load(Ordering::Acquire) }
+}
 struct PrintDocument { label: String, path: String, html: Vec<u8>, served: bool }
 
 pub(crate) fn document_response<R: Runtime>(ctx: UriSchemeContext<'_, R>, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -129,7 +132,10 @@ mod native {
         if len<10 || len>MAX_PDF || &head!=b"%PDF-" { return Err("PDF 文件头无效。".into()); }
         file.seek(SeekFrom::End(-(len.min(1024) as i64))).map_err(|e|e.to_string())?;
         let mut tail=Vec::new();file.read_to_end(&mut tail).map_err(|e|e.to_string())?;
-        if !tail.windows(5).any(|v|v==b"%%EOF") { return Err("PDF 文件未完整结束。".into()); }
+        if !tail.iter().copied().rev().skip_while(|b| b.is_ascii_whitespace() || *b == 0)
+            .take(5).eq(b"%%EOF".iter().copied().rev()) {
+            return Err("PDF 文件未完整结束。".into());
+        }
         file.sync_all().map_err(|e|e.to_string())?;drop(file);
         let from:Vec<u16>=stage.as_os_str().encode_wide().chain(Some(0)).collect();
         let to:Vec<u16>=target.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -160,15 +166,16 @@ mod native {
         fs::create_dir(&stage_dir).map_err(|e|e.to_string())?;
         let stage=stage_dir.join("document.pdf");
         let result=render(app,&state,request.html,settings,&stage).and_then(|()|publish(&stage,&target));
-        // Do not recursively remove directories or follow substituted links.
-        // Only clean the known file when the staging directory is still safe.
-        if directory(&stage_dir).is_ok() {
-            if let Ok(info)=fs::symlink_metadata(&stage) {
-                if info.is_file()&&!redirected(&info){let _=fs::remove_file(&stage);}
+        // On timeout/failure a late WebView callback may still own the file.
+        // Never delete a possibly replaced staging file, even after success.
+        // Successful publication consumed the file; only remove the empty dir.
+        match result {
+            Ok(()) => {
+                if directory(&stage_dir).is_ok() { let _=fs::remove_dir(&stage_dir); }
+                Ok(Some(crate::path_string(&target)))
             }
-            let _=fs::remove_dir(&stage_dir);
+            Err(error) => Err(format!("{error}；原文件未改动，若有暂存内容请检查 {}",stage_dir.display())),
         }
-        result.map(|()|Some(crate::path_string(&target)))
     }
 
     fn render(app:&AppHandle,state:&PdfState,html:String,settings:(f64,f64,f64),stage:&Path)->Result<(),String>{
@@ -241,6 +248,8 @@ mod native {
             fs::write(&stage,b"%PDF-1.7\n%%EOF\n").unwrap();
             assert!(publish(&stage,&target).is_err());assert_eq!(fs::read(&target).unwrap(),b"existing");
             fs::remove_file(&target).unwrap();fs::write(&stage,b"bad").unwrap();
+            assert!(publish(&stage,&target).is_err());assert!(!target.exists());
+            fs::write(&stage,b"%PDF-1.7\n%%EOF\ntrailing").unwrap();
             assert!(publish(&stage,&target).is_err());assert!(!target.exists());
             fs::write(&stage,b"%PDF-1.7\n%%EOF\n").unwrap();
             assert!(publish(&stage,&target).is_ok());assert!(!stage.exists());

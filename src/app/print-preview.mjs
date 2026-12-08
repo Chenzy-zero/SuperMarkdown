@@ -10,12 +10,13 @@ export function withPrintOptions(html,options,dom=document) {
   return '<!doctype html>\n'+parsed.documentElement.outerHTML;
 }
 export function bindPrintPreview({dialog,frame,paper,margin,title,note,confirm,close,onError,exportPdf,dom=document}) {
-  let session=null,generation=0,printing=false;
-  function reset(){generation++;session=null;confirm.disabled=true;frame.removeAttribute('srcdoc');}
+  let session=null,generation=0,printing=false,readyGeneration=null;
+  function reset(){generation++;session=null;readyGeneration=null;confirm.disabled=true;frame.removeAttribute('srcdoc');}
   function refresh(){
     if(!session||!dialog.open||printing)return;
     const token=String(++generation);
-    confirm.disabled=true;
+    confirm.disabled=true;readyGeneration=null;
+    note.textContent=session.message+'；正在准备打印预览…';
     const html=withPrintOptions(session.html,{paper:paper.value,margin:margin.value},dom);
     frame.srcdoc=html.replace('<html ','<html data-print-generation="'+token+'" ');
   }
@@ -32,7 +33,7 @@ export function bindPrintPreview({dialog,frame,paper,margin,title,note,confirm,c
       if(session!==current||String(generation)!==token||!dialog.open)return;
       const bad=decoded.filter(ok=>!ok).length;
       note.textContent=current.message+(bad?'；'+bad+' 张图片解码失败，请检查预览。':'');
-      confirm.disabled=false;
+      readyGeneration=token;confirm.disabled=false;
     }catch(error){if(session===current&&String(generation)===token)onError(error);}
   });
   paper.onchange=margin.onchange=()=>{try{refresh();}catch(error){onError(error);}};
@@ -43,22 +44,22 @@ export function bindPrintPreview({dialog,frame,paper,margin,title,note,confirm,c
     if(!session||!dialog.open||confirm.disabled||printing)return;
     const current=session,token=String(generation);
     const page=frame.contentDocument;
-    if(!page||page.documentElement.dataset.printGeneration!==token)return;
+    if(!page||page.documentElement.dataset.printGeneration!==token||readyGeneration!==token)return;
     printing=true;confirm.disabled=close.disabled=paper.disabled=margin.disabled=true;
     try{
       if(current.intent==='pdf'&&exportPdf){
         note.textContent='正在生成 PDF，请勿关闭应用…';
         const options={paper:paper.value,margin:margin.value};
         const target=await exportPdf({name:current.title,html:withPrintOptions(current.html,options,dom),...options});
-        note.textContent=target?'已导出 PDF：'+target:'已取消 PDF 导出。';
+        if(session===current&&dialog.open&&String(generation)===token) note.textContent=target?'已导出 PDF：'+target:'已取消 PDF 导出。';
       }else{
         const view=frame.contentWindow;
         if(typeof view?.print!=='function')throw new Error('当前 WebView 不支持打印。');
         view.focus();view.print();
         note.textContent=current.message+'；已请求打印对话框，保存/取消结果请在系统界面确认。';
       }
-    }catch(error){onError(error);}
-    finally{printing=false;close.disabled=paper.disabled=margin.disabled=false;confirm.disabled=session!==current||!dialog.open||String(generation)!==token;}
+    }catch(error){if(session===current&&dialog.open)note.textContent='导出失败：'+(error.message||String(error));onError(error);}
+    finally{printing=false;close.disabled=paper.disabled=margin.disabled=false;confirm.disabled=session!==current||!dialog.open||String(generation)!==token||readyGeneration!==token;}
   };
   return {open({html,warnings=[],title:documentTitle,intent}){
     if(session||dialog.open)throw new Error('请先关闭已有打印预览。');
