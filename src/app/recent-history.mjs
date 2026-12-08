@@ -44,7 +44,7 @@ export function bindRecentHistory({host,dialog,list,note,clear,close,accept,onEr
   dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
   dialog.addEventListener('close',()=>{generation++;list.replaceChildren();});
   clear.onclick=()=>run(async()=>{unwrap(await host.recentClear());await refresh();});
-  return {record,open(){
+  return {record,flush:()=>pending,open(){
     if(!enabled||dialog.open)return;
     list.replaceChildren();note.textContent='正在读取最近记录…';dialog.showModal();
     return run(refresh);

@@ -142,3 +142,145 @@ mod tests{
         assert!(!valid_path("relative.md"));assert!(!valid_path("bad\0path"));
     }
 }
+
+
+// Session metadata is independent from recents and drafts. No document bytes,
+// revision baselines or unsaved content are accepted by this API.
+const MAX_TABS:usize=32;
+#[derive(Debug,Clone,Deserialize,Serialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct TabRequest { key:String,mode:String }
+#[derive(Debug,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct SnapshotRequest {
+    tabs:Vec<TabRequest>,folder:Option<String>,left_key:Option<String>,right_key:Option<String>,
+    layout:String,active_pane:String,right_mode:Option<String>
+}
+#[derive(Debug,Clone,Deserialize,Serialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct SessionTab { key:String,path:String,mode:String,selected_encoding:Option<String> }
+#[derive(Debug,Deserialize,Serialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct Snapshot {
+    version:u32,tabs:Vec<SessionTab>,folder:Option<String>,left_key:Option<String>,right_key:Option<String>,
+    layout:String,active_pane:String,right_mode:Option<String>
+}
+fn mode_ok(mode:&str)->bool{matches!(mode,"visual"|"source"|"text")}
+fn encoding_ok(encoding:&str)->bool{
+    matches!(encoding,"utf-8"|"utf-16le"|"utf-16be"|"ascii"|"gbk"|"gb18030"|"big5"|"windows-1252"|"latin1")
+}
+fn validate_snapshot(snapshot:&Snapshot)->Result<(),String>{
+    if snapshot.version!=1||snapshot.tabs.len()>MAX_TABS
+        ||!matches!(snapshot.layout.as_str(),"single"|"files"|"sync")
+        ||!matches!(snapshot.active_pane.as_str(),"left"|"right")
+        ||snapshot.folder.as_ref().is_some_and(|p|!valid_path(p))
+        ||snapshot.right_mode.as_ref().is_some_and(|m|!mode_ok(m))
+    {return Err("会话版本或布局无效，原记录已保留。".into());}
+    let mut keys=std::collections::HashSet::new();
+    for tab in &snapshot.tabs{
+        if !valid_path(&tab.path)||tab.key!=path_key(Path::new(&tab.path))||!mode_ok(&tab.mode)
+            ||tab.selected_encoding.as_ref().is_some_and(|e|!encoding_ok(e))||!keys.insert(tab.key.as_str()){
+            return Err("会话标签身份或编码无效，原记录已保留。".into());
+        }
+    }
+    if snapshot.left_key.as_ref().is_some_and(|k|!keys.contains(k.as_str()))
+        ||snapshot.right_key.as_ref().is_some_and(|k|!keys.contains(k.as_str()))
+        ||(snapshot.layout=="single"&&(snapshot.right_key.is_some()||snapshot.right_mode.is_some()||snapshot.active_pane!="left"))
+        ||(snapshot.layout=="files"&&snapshot.left_key.is_some()&&snapshot.left_key==snapshot.right_key)
+        ||(snapshot.layout=="sync"&&(snapshot.left_key.is_none()||snapshot.left_key!=snapshot.right_key||snapshot.right_mode.as_deref()!=Some("source")))
+        ||(snapshot.active_pane=="right"&&snapshot.right_key.is_none())
+        ||(snapshot.right_key.is_some()!=snapshot.right_mode.is_some())
+    {return Err("会话活动标签与布局不一致。".into());}
+    Ok(())
+}
+fn snapshot_file(app:&AppHandle)->Result<PathBuf,String>{Ok(app_data_dir(app)?.join("session-v1.json"))}
+fn load_snapshot(file:&Path)->Result<Option<Snapshot>,String>{
+    let stream=match fs::File::open(file){
+        Ok(f)=>f,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e.to_string())
+    };
+    let mut data=vec![];stream.take(MAX_BYTES+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
+    if data.len() as u64>MAX_BYTES{return Err("会话记录超限，原文件已保留。".into());}
+    let snapshot:Snapshot=serde_json::from_slice(&data).map_err(|_|"会话记录格式无效，原文件已保留。")?;
+    validate_snapshot(&snapshot)?;
+    Ok(Some(snapshot))
+}
+fn from_request(state:&WorkspaceState,request:SnapshotRequest)->Result<Snapshot,String>{
+    if request.tabs.len()>MAX_TABS{return Err("会话标签数量超限。".into());}
+    let opened=state.opened_files.lock().map_err(|_|"文件状态不可用。")?;
+    let mut tabs=Vec::with_capacity(request.tabs.len());
+    for tab in request.tabs{
+        let item=opened.get(&tab.key).ok_or("会话文件尚未登记。")?;
+        // Use only the Rust-owned identity, not a path supplied by the renderer.
+        // A previously opened path can now be missing; defer disk checks to restore.
+        let path=path_string(&item.path);
+        tabs.push(SessionTab{key:tab.key,path,mode:tab.mode,selected_encoding:item.selected_encoding.clone()});
+    }
+    drop(opened);
+    if let Some(folder)=request.folder.as_ref(){
+        if !state.known_roots.lock().map_err(|_|"目录状态不可用。")?.contains(Path::new(folder)){
+            return Err("会话工作文件夹尚未登记。".into());
+        }
+    }
+    let snapshot=Snapshot{version:1,tabs,folder:request.folder,left_key:request.left_key,right_key:request.right_key,
+        layout:request.layout,active_pane:request.active_pane,right_mode:request.right_mode};
+    validate_snapshot(&snapshot)?;
+    Ok(snapshot)
+}
+#[tauri::command]
+pub(crate) fn session_load(app:AppHandle,session:State<'_,SessionState>)->Result<serde_json::Value,String>{
+    let _gate=session.gate.lock().map_err(|_|"会话状态不可用。")?;
+    serde_json::to_value(load_snapshot(&snapshot_file(&app)?)?).map_err(|e|e.to_string())
+}
+#[tauri::command]
+pub(crate) fn session_save(app:AppHandle,state:State<'_,WorkspaceState>,session:State<'_,SessionState>,request:SnapshotRequest)->Result<(),String>{
+    let _gate=session.gate.lock().map_err(|_|"会话状态不可用。")?;
+    let snapshot=from_request(&state,request)?;
+    let file=snapshot_file(&app)?;
+    // Fail closed: never overwrite corrupt or future-version session data.
+    load_snapshot(&file)?;
+    let value=serde_json::to_value(&snapshot).map_err(|e|e.to_string())?;
+    if value.to_string().len() as u64>MAX_BYTES{return Err("会话记录超限。".into());}
+    write_json_atomic(&file,&value)
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    fn empty()->SnapshotRequest{SnapshotRequest{tabs:vec![],folder:None,left_key:None,right_key:None,layout:"single".into(),active_pane:"left".into(),right_mode:None}}
+    #[test]
+    fn snapshot_rejects_unknown_keys_and_unregistered_folder(){
+        let state=WorkspaceState::default();
+        let mut request=empty();request.tabs.push(TabRequest{key:"unknown".into(),mode:"source".into()});
+        assert!(from_request(&state,request).is_err());
+        let mut request=empty();request.folder=Some("unknown".into());
+        assert!(from_request(&state,request).is_err());
+    }
+    #[test]
+    fn named_snapshot_uses_backend_path_encoding_and_no_content(){
+        let state=WorkspaceState::default();
+        let path=std::env::temp_dir().join("session-test.md");
+        let key=path_key(&path);
+        state.opened_files.lock().unwrap().insert(key.clone(),crate::OpenedFile{
+            path:path.clone(),encoding:"gb18030".into(),bom:false,root:path.parent().unwrap().to_path_buf(),selected_encoding:Some("gb18030".into())
+        });
+        let mut request=empty();request.tabs.push(TabRequest{key:key.clone(),mode:"source".into()});request.left_key=Some(key.clone());
+        let snapshot=from_request(&state,request).unwrap();assert_eq!(snapshot.tabs[0].path,path_string(&path));
+        assert_eq!(snapshot.tabs[0].selected_encoding.as_deref(),Some("gb18030"));
+        let value=serde_json::to_value(snapshot).unwrap();assert!(value["tabs"][0].get("content").is_none());
+        assert!(value["tabs"][0].get("savedText").is_none());
+    }
+    #[test]
+    fn malformed_snapshot_and_unknown_version_are_preserved(){
+        let root=std::env::temp_dir().join(format!("sm-session-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();let file=root.join("session-v1.json");
+        assert!(load_snapshot(&file).unwrap().is_none());
+        let snapshot=from_request(&WorkspaceState::default(),empty()).unwrap();
+        let mut value=serde_json::to_value(snapshot).unwrap();
+        write_json_atomic(&file,&value).unwrap();assert!(load_snapshot(&file).unwrap().is_some());
+        value["version"]=serde_json::json!(2);write_json_atomic(&file,&value).unwrap();
+        let before=fs::read(&file).unwrap();assert!(load_snapshot(&file).is_err());assert_eq!(fs::read(&file).unwrap(),before);
+        value["version"]=serde_json::json!(1);value["activePane"]=serde_json::json!("right");
+        write_json_atomic(&file,&value).unwrap();assert!(load_snapshot(&file).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

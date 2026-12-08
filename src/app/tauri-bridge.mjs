@@ -18,6 +18,8 @@ if (!window.workspaceFiles && typeof invoke === "function") {
     recentRemove: request => call("recent_remove", {request}),
     recentClear: () => call("recent_clear"),
     recentOpen: request => call("recent_open", {request}),
+    sessionLoad: () => call("session_load"),
+    sessionSave: request => call("session_save", {request}),
     readExportImage: request => call("read_export_image", { request }),
     preferences: value => call("preferences", { value }),
     parentFolder: root => call("parent_folder", { root }),

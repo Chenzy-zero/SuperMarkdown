@@ -1102,6 +1102,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             html_export::export_html, html_export::read_export_image,
             session::recent_list, session::recent_record, session::recent_remove, session::recent_clear, session::recent_open,
+            session::session_load, session::session_save,
             startup, preferences, choose_folder, open_file, parent_folder, active_folder,
             take_open_files, open_default_apps, save_as, save, reload_encoding, inspect,
             list, read, create_markdown, entry_action, file_action, describe_link,

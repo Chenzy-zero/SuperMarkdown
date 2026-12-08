@@ -1,6 +1,7 @@
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
 import { bindRecentHistory } from './recent-history.mjs';
+import { captureSession } from './session-snapshot.mjs';
 import { bindEncodingMenu } from './encoding-menu.mjs';
 import { bindComparison } from './comparison.mjs';
 import { bindFindPanel } from './find-panel.mjs';
@@ -861,12 +862,12 @@ function finishCloseDialog(action) {
   resolve?.(action);
 }
 
-async function closeDocuments(keys) {
-  if (closingTabs) { await closingCompletion; return closeDocuments(keys); }
+async function closeDocuments(keys, {beforeRemove = null} = {}) {
+  if (closingTabs) { await closingCompletion; return closeDocuments(keys, {beforeRemove}); }
   capture(); secondary?.capture();
   const requested = new Set(keys);
   const targets = documents.filter(item => requested.has(item.key));
-  if (!targets.length) return true;
+  if (!targets.length && !beforeRemove) return true;
   closingTabs = true;
   let finishClosing;
   closingCompletion = new Promise(resolve => { finishClosing = resolve; });
@@ -882,6 +883,9 @@ async function closeDocuments(keys) {
       if (choice === 'cancel') return false;
       if (choice === 'save') for (const item of dirty) if (!await saveDocument(item) || isDirty(item)) return false;
     }
+    // Persist the final named-tab identities after Save As / save decisions,
+    // but before closing removes the tabs. A canceled close never reaches here.
+    if (beforeRemove) await beforeRemove();
     openRequest++;
     const activeKey = doc()?.key;
     const previousIndex = activeIndex;
@@ -1308,10 +1312,26 @@ $('default-markdown').onclick = async () => {
     $('status').textContent = '请在 Windows 默认应用中搜索 .md，选择 SuperMarkdown，并确认为默认打开方式。';
   } catch (error) { showError(error); }
 };
+let sessionCloseFailure = null;
+async function saveClosingSession() {
+  await recentHistory?.flush();
+  if (startup.verify || typeof window.workspaceFiles.sessionSave !== 'function') return;
+  const request = captureSession({documents, folder: rootFolder?.path, left: doc()?.key,
+    right: secondary?.key, rightMode: secondary?.mode, layout, activePane});
+  const fingerprint = JSON.stringify(request);
+  // Optional metadata must not permanently prevent normal exit. A second
+  // close of the same session explicitly proceeds after the visible warning.
+  if (sessionCloseFailure === fingerprint) return;
+  try { unwrap(await window.workspaceFiles.sessionSave(request)); sessionCloseFailure = null; }
+  catch (error) {
+    sessionCloseFailure = fingerprint;
+    throw new Error('会话记录保存失败，原记录保留：'+error.message+'。再次关闭可继续退出（不保存本次会话）。');
+  }
+}
 window.workspaceFiles.onCloseRequested(async () => {
   if (document.querySelector('dialog[open]') || closingTabs) return;
   try {
-    if (await closeDocuments(documents.map(item => item.key))) { await flushRecovery(); unwrap(await window.workspaceFiles.approveClose()); }
+    if (await closeDocuments(documents.map(item => item.key), {beforeRemove: saveClosingSession})) { await flushRecovery(); unwrap(await window.workspaceFiles.approveClose()); }
   } catch (error) { showError(error); }
 });
 if (!startup.verify) {
