@@ -2,11 +2,13 @@ import { EXPORT_CSS, printCss } from './html-export.mjs';
 
 // Only accepts the sanitized output of buildStandaloneHtml. Paper changes
 // replace fixed CSS rather than re-reading the current editor or images.
-export function withPrintOptions(html,options,dom=document) {
+export function withPrintOptions(html,options,dom=document,generation=null) {
   const parsed=new dom.defaultView.DOMParser().parseFromString(html,'text/html');
   const style=parsed.head.querySelector('style');
   if(!style||parsed.querySelector('script,iframe,object,embed,link,base')) throw new Error('打印快照结构无效。');
   style.textContent=EXPORT_CSS+printCss(options);
+  if(generation!==null) parsed.documentElement.dataset.printGeneration=String(generation);
+  else delete parsed.documentElement.dataset.printGeneration;
   return '<!doctype html>\n'+parsed.documentElement.outerHTML;
 }
 export function bindPrintPreview({dialog,frame,paper,margin,title,note,confirm,close,onError,exportPdf,dom=document}) {
@@ -17,8 +19,7 @@ export function bindPrintPreview({dialog,frame,paper,margin,title,note,confirm,c
     const token=String(++generation);
     confirm.disabled=true;readyGeneration=null;
     note.textContent=session.message+'；正在准备打印预览…';
-    const html=withPrintOptions(session.html,{paper:paper.value,margin:margin.value},dom);
-    frame.srcdoc=html.replace('<html ','<html data-print-generation="'+token+'" ');
+    frame.srcdoc=withPrintOptions(session.html,{paper:paper.value,margin:margin.value},dom,token);
   }
   frame.addEventListener('load',async()=>{
     const current=session,token=String(generation);
