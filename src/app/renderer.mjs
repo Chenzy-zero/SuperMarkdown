@@ -1,5 +1,11 @@
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
+import { collectImageReferences, formatAssetAudit } from './asset-audit.mjs';
+import { collectWorkspaceReferences, formatWorkspaceReferences, summarizeOperationImpact, unavailableOperationImpact } from './reference-audit.mjs';
+import { bindAssetMigration } from './asset-migration.mjs';
+import { bindPrintPreview } from './print-preview.mjs';
+import { bindRecentHistory } from './recent-history.mjs';
+import { captureSession, restoreNamedSession, planRestoredLayout } from './session-snapshot.mjs';
 import { bindEncodingMenu } from './encoding-menu.mjs';
 import { bindComparison } from './comparison.mjs';
 import { bindFindPanel } from './find-panel.mjs';
@@ -22,6 +28,7 @@ import { bindFileDrop } from './file-drop.mjs';
 import { hydrateManagedImages, insertImageReferences } from './image-assets.mjs';
 import { bindImagePaste, imageClipboardBytes } from './image-paste.mjs';
 import { ActiveFolderFollower } from './active-folder.mjs';
+import { applyRenamedIdentity, bindFileRename, openRenameSnapshot } from './file-rename.mjs';
 window.runPrototypeUXChecks = runUXChecks;
 window.runPrototypeWorkspaceChecks = runWorkspaceChecks;
 window.runPrototypeLayoutChecks = runLayoutChecks;
@@ -50,7 +57,7 @@ let mode = 'visual';
 let richDirty = false;
 let sourceDirty = false;
 let rootFolder = null;
-let openRequest = 0;
+let openRequest = 0, pendingOpens = 0;
 let loading = false;
 let composing = false;
 let engine;
@@ -63,8 +70,10 @@ let resolveCloseDialog = null;
 let resolveConflict = null;
 let recoveryReady = !startup.drafts.length && !startup.recoveryError;
 let recoveryTimer = null, lastRecovery = null, recoveryFailure = startup.recoveryError || '';
+let recoveryWrites = Promise.resolve();
 let scanning = false;
 let incomingReady = false, incomingBusy = false, incomingScheduled = false;
+let startupFinishing = false;
 let secondary = null;
 let activePane = 'left';
 let layout = 'single';
@@ -78,7 +87,7 @@ let newFileSide = 'left';
 const source = $('source');
 SuperMarkdownCode.attach(source);
 SuperMarkdownCode.attach($('right-source'));
-let workbench, encodingMenu, comparison, findPanel;
+let workbench, encodingMenu, comparison, findPanel, recentHistory;
 const doc = () => documents[activeIndex];
 const focusedDoc = () => activePane === 'right' ? secondary?.document : doc();
 const richRoot = () => document.querySelector('.vditor-wysiwyg > .vditor-reset');
@@ -127,7 +136,7 @@ const folderFollower = new ActiveFolderFollower({
 });
 
 function focusPane(side) {
-  if (side === activePane) { folderFollower.follow(true); return; }
+  if (side === activePane) { if(incomingReady) folderFollower.follow(true); return; }
   if (activePane === 'right') secondary?.capture(); else capture();
   activePane = side;
   focusedDoc()?.history.closeGroup();
@@ -208,6 +217,18 @@ function showFileMenu(event, entry) {
     ['打开', () => openWorkspaceFile(entry.id, 'left', entry.root)],
     ['在右侧打开', () => openWorkspaceFile(entry.id, 'right', entry.root)],
   ] : [];
+  if (entry.type === 'file' && typeof window.workspaceFiles.prepareFileRename === 'function') {
+    actions.push(['重命名…', () => fileRename.open({ id: entry.id, root: entry.root || rootFolder?.path })],
+      ['移动到目录…', () => fileRename.open({ id: entry.id, root: entry.root || rootFolder?.path }, true)]);
+  }
+  if (typeof window.workspaceFiles.recycleDocument === 'function') {
+    if (entry.type === 'file') actions.push(['移入回收站…', () => openRecycle({id:entry.id, root:entry.root || rootFolder?.path})]);
+    actions.push(['工作区回收站…', () => openRecycle({root:entry.root || rootFolder?.path})]);
+  }
+  if (typeof window.workspaceFiles.referenceInventory === 'function') {
+    if (entry.type === 'file') actions.push(['检查反向引用…', () => inspectWorkspaceReferences(entry.root || rootFolder?.path, entry.id)]);
+    actions.push(['工作区引用检查…', () => inspectWorkspaceReferences(entry.root || rootFolder?.path)]);
+  }
   actions.push(
     ['新建 Markdown 文件', () => promptNewMarkdown(directoryId, entry.root || rootFolder?.path)],
     ['复制完整路径', () => window.workspaceFiles.entryAction({ action: 'copy-path', id: entry.id, root: entry.root || rootFolder?.path }).then(unwrap)],
@@ -289,6 +310,7 @@ function jumpToFragment(fragment, side = 'left') {
 }
 
 function acceptFile(file, side = 'left') {
+  recentHistory?.record('file', file.key);
   let index = documents.findIndex(item => item.key === file.key);
   if (index < 0) {
     index = documents.length;
@@ -324,6 +346,9 @@ function receiveOpenFiles(event) {
 async function drainOpenFiles() {
   incomingScheduled = true;
   if (!incomingReady || incomingBusy) return;
+  // Native opens may contain old file metadata. Leave the native queue intact
+  // until the rename dialog closes and its new document identity is applied.
+  if (document.getElementById?.('rename-file-dialog')?.open || document.getElementById?.('asset-migration-dialog')?.open || document.getElementById?.('recycle-dialog')?.open) return;
   if (document.querySelector('dialog[open]')) {
     incomingBusy = true;
     incomingScheduled = false;
@@ -399,6 +424,7 @@ async function drainOpenFiles() {
 
 async function activateLink(request, side = 'left') {
   const sequence = ++openRequest;
+  pendingOpens++;
   try {
     const result = unwrap(await window.workspaceFiles.activateLink(request));
     if (sequence !== openRequest) return;
@@ -406,7 +432,7 @@ async function activateLink(request, side = 'left') {
     else if (result.type === 'folder') applyFolder(result.folder);
     else if (result.type === 'anchor') jumpToFragment(result.fragment, side);
     else if (result.type === 'external') $('status').textContent = '已交由默认浏览器打开。';
-  } catch (error) { showError(error); }
+  } catch (error) { showError(error); } finally { pendingOpens--; }
 }
 
 function isDirty(item) { return item.history.current.markdown !== item.savedText; }
@@ -419,9 +445,13 @@ async function flushRecovery() {
   if (!recoveryReady) return;
   capture(); secondary?.capture(); clearTimeout(recoveryTimer); recoveryTimer = null;
   const entries = recoverySnapshot(), serialized = JSON.stringify(entries);
-  if (serialized === lastRecovery) return;
-  try { unwrap(await window.workspaceFiles.writeRecovery(entries)); lastRecovery = serialized; recoveryFailure = ''; }
-  catch (error) { recoveryFailure = `恢复草稿写入失败：${error.message}`; showError(error); throw error; }
+  const write = recoveryWrites.catch(() => {}).then(async () => {
+    if (serialized === lastRecovery) return;
+    try { unwrap(await window.workspaceFiles.writeRecovery(entries)); lastRecovery = serialized; recoveryFailure = ''; }
+    catch (error) { recoveryFailure = `恢复草稿写入失败：${error.message}`; showError(error); throw error; }
+  });
+  recoveryWrites = write;
+  await write;
 }
 function scheduleRecovery() {
   if (!recoveryReady || recoveryTimer !== null) return;
@@ -433,7 +463,8 @@ function newDocument() {
   documents.push(item); selectDocument(documents.length - 1, { forceLeft: true });
 }
 async function openFile() {
-  try { const result = unwrap(await window.workspaceFiles.openFile()); if (result) { droppedRequests.push(result); await drainOpenFiles(); } } catch (error) { showError(error); }
+  pendingOpens++;
+  try { const result = unwrap(await window.workspaceFiles.openFile()); if (result) { droppedRequests.push(result); await drainOpenFiles(); } } catch (error) { showError(error); } finally { pendingOpens--; }
 }
 function askConflict(item) {
   if (resolveConflict || document.querySelector('dialog[open]')) return Promise.resolve('cancel');
@@ -467,6 +498,7 @@ async function saveDocument(item = focusedDoc(), saveAs = false, format = null) 
       if (!result) return false;
       const oldKey = item.key, oldKind = item.kind;
       item.key = result.key; item.file = result; item.name = result.name; item.savedText = snapshot;
+      recentHistory?.record('file', result.key);
       item.kind = result.kind; item.externalChanged = false; item.missing = false; item.history.closeGroup();
       if (secondary?.key === oldKey) {
         const state = secondary.states.get(oldKey); if (state) secondary.states.set(item.key, state);
@@ -556,9 +588,10 @@ function commitManagedImage(item, inserted, options = {}) {
 }
 
 // Issue #5: native picker imports images from the user's selected file.
+let imagePickerBusy = false;
 async function insertLocalImage() {
   const item = focusedDoc();
-  if (!item || item.kind !== 'markdown' || item.saving || composing || secondary?.composing) return;
+  if (!item || item.kind !== 'markdown' || item.saving || composing || secondary?.composing || imagePickerBusy) return;
   if (typeof window.workspaceFiles?.chooseImageAndImport !== 'function') {
     showError(new Error('当前文件宿主不支持图片资产导入，请使用 Tauri 版本。'));
     return;
@@ -566,11 +599,12 @@ async function insertLocalImage() {
   if (!item.file && !await saveDocument(item, true)) return;
   if (!item.file || focusedDoc() !== item) return;
   const side = activePane, openedLayout = layout;
+  imagePickerBusy = true;
   try {
     const inserted = unwrap(await window.workspaceFiles.chooseImageAndImport(item.file.key));
     if (!inserted) return;
     commitManagedImage(item, inserted, { side, expectedLayout: openedLayout });
-  } catch (error) { showError(error); }
+  } catch (error) { showError(error); } finally { imagePickerBusy = false; }
 }
 
 // Issue #6: screenshot clipboardData is captured from an actual paste event.
@@ -816,7 +850,7 @@ async function importDroppedImages(entries, context) {
 }
 
 async function scanExternalFiles(prompt = false) {
-  if (scanning || composing || document.querySelector('dialog[open]')) return;
+  if (!incomingReady || scanning || composing || document.querySelector('dialog[open]')) return;
   scanning = true; capture(); secondary?.capture();
   try {
     for (const item of documents.filter(entry => entry.file && !entry.saving)) {
@@ -858,12 +892,12 @@ function finishCloseDialog(action) {
   resolve?.(action);
 }
 
-async function closeDocuments(keys) {
-  if (closingTabs) { await closingCompletion; return closeDocuments(keys); }
+async function closeDocuments(keys, {beforeRemove = null} = {}) {
+  if (closingTabs) { await closingCompletion; return closeDocuments(keys, {beforeRemove}); }
   capture(); secondary?.capture();
   const requested = new Set(keys);
   const targets = documents.filter(item => requested.has(item.key));
-  if (!targets.length) return true;
+  if (!targets.length && !beforeRemove) return true;
   closingTabs = true;
   let finishClosing;
   closingCompletion = new Promise(resolve => { finishClosing = resolve; });
@@ -879,6 +913,9 @@ async function closeDocuments(keys) {
       if (choice === 'cancel') return false;
       if (choice === 'save') for (const item of dirty) if (!await saveDocument(item) || isDirty(item)) return false;
     }
+    // Persist the final named-tab identities after Save As / save decisions,
+    // but before closing removes the tabs. A canceled close never reaches here.
+    if (beforeRemove) await beforeRemove();
     openRequest++;
     const activeKey = doc()?.key;
     const previousIndex = activeIndex;
@@ -909,6 +946,10 @@ function showTabMenu(event, key) {
     ['移到右侧显示', () => moveFileRight(key)],
     ['在左侧打开', () => selectDocument(documents.indexOf(item), { forceLeft: true })],
     ['预览 + 源码同步', () => { selectDocument(documents.indexOf(item), { forceLeft: true }); setLayout('sync'); }, item.kind !== 'markdown'],
+    ['重命名…', () => fileRename.open({ id: item.file.id, root: item.file.root }),
+      !item.file || typeof window.workspaceFiles.prepareFileRename !== 'function'],
+    ['移动到目录…', () => fileRename.open({ id: item.file.id, root: item.file.root }, true),
+      !item.file || typeof window.workspaceFiles.prepareFileRename !== 'function'],
     ['复制完整路径', () => window.workspaceFiles.fileAction({ action: 'copy-path', key }).then(unwrap), !item.file],
     ['在文件夹中显示', () => window.workspaceFiles.fileAction({ action: 'reveal', key }).then(unwrap), !item.file],
   ];
@@ -975,6 +1016,7 @@ async function chooseFolder() {
 }
 
 function applyFolder(folder, { reveal = true } = {}) {
+  recentHistory?.record('folder', folder.path);
   rootFolder = folder;
   $('refresh-folder').disabled = false;
   $('new-markdown').disabled = false;
@@ -991,9 +1033,12 @@ function applyFolder(folder, { reveal = true } = {}) {
 
 async function openWorkspaceFile(id, side = 'left', scope = rootFolder?.path) {
   const request = ++openRequest;
-  const file = unwrap(await window.workspaceFiles.read(id, scope));
-  if (request !== openRequest) return -1;
-  return acceptFile(file, side);
+  pendingOpens++;
+  try {
+    const file = unwrap(await window.workspaceFiles.read(id, scope));
+    if (request !== openRequest) return -1;
+    return acceptFile(file, side);
+  } finally { pendingOpens--; }
 }
 
 async function refreshFolder() {
@@ -1077,7 +1122,7 @@ function capture() {
 }
 
 function updateUI() {
-  folderFollower.follow();
+  if(incomingReady) folderFollower.follow();
   workbench?.update(); encodingMenu?.update(); comparison?.update(); findPanel?.refresh();
   source.codeEditor.setContext(doc()).catch(showError);
   const active = focusedDoc();
@@ -1231,7 +1276,7 @@ function selectDocument(index, { forceLeft = false } = {}) {
     else { mode = 'visual'; doc().mode = 'visual'; }
   }
   render();
-  folderFollower.follow(true);
+  if(incomingReady) folderFollower.follow(true);
 }
 
 function undo() { if (activePane === 'right') secondary?.undoRedo('undo'); else if (doc()) { capture(); doc().history.undo(); render(); } }
@@ -1292,8 +1337,14 @@ $('conflict-cancel').onclick = () => finishConflict('cancel');
 $('conflict-reload').onclick = () => finishConflict('reload');
 $('conflict-save-as').onclick = () => finishConflict('save-as');
 $('file-conflict').addEventListener('cancel', event => { event.preventDefault(); finishConflict('cancel'); });
-$('recovery-restore').onclick = () => { $('recovery-dialog').close(); restoreDrafts(startup.drafts); };
-$('recovery-discard').onclick = () => { $('recovery-dialog').close(); recoveryReady = true; flushRecovery().catch(showError); };
+$('recovery-restore').onclick = () => {
+  $('recovery-dialog').close(); restoreDrafts(startup.drafts); finishStartup().catch(showError);
+};
+$('recovery-discard').onclick = async () => {
+  $('recovery-dialog').close(); recoveryReady = true;
+  try { await flushRecovery(); } catch(error) { showError(error); }
+  finally { await finishStartup(); }
+};
 $('recovery-dialog').addEventListener('cancel', event => event.preventDefault());
 $('examples-section').hidden = !startup.verify;
 window.workspaceFiles.onFilesPending(receiveOpenFiles);
@@ -1304,10 +1355,90 @@ $('default-markdown').onclick = async () => {
     $('status').textContent = '请在 Windows 默认应用中搜索 .md，选择 SuperMarkdown，并确认为默认打开方式。';
   } catch (error) { showError(error); }
 };
+
+async function finishStartup() {
+  if(incomingReady||startupFinishing)return;
+  startupFinishing=true;
+  const warnings=[];
+  const progress=$('session-startup-dialog');
+  try{
+    if(startup.recoveryError) warnings.push(startup.recoveryError+'；本次跳过自动会话恢复。');
+    else if(!startup.verify&&startup.preferences?.startupSession==='restore'&&typeof window.workspaceFiles.sessionOpenTab==='function'){
+      progress.showModal();
+      const snapshot=unwrap(await window.workspaceFiles.sessionLoad());
+      if(snapshot){
+        capture();secondary?.capture();
+        const existing=new Map(documents.map(item=>[item.key,item]));
+        const restored=await restoreNamedSession({
+          snapshot,existing,
+          open:key=>window.workspaceFiles.sessionOpenTab(key).then(unwrap),
+          make:(file,tab)=>{
+            const item=createDocument(file.name,file.content,file.kind,file.key,file);
+            item.mode=file.kind==='text'?'text':tab.mode==='source'?'source':'visual';
+            return item;
+          },
+          progress:(done,total)=>{$('session-startup-progress').textContent='正在恢复标签 '+done+' / '+total+'…';},
+        });
+        warnings.push(...restored.warnings);
+        // No reads or edits to existing recovered draft buffers.
+        documents.splice(0,documents.length,...restored.documents);
+        const plan=planRestoredLayout(snapshot,documents);
+        activeIndex=documents.findIndex(item=>item.key===plan.leftKey);
+        activePane='left';mode=doc()?.mode||'visual';layout=plan.layout;
+        if(layout==='sync'&&doc()){mode='visual';doc().mode='visual';}
+        $('layout-mode').value=layout;$('editors').dataset.layout=layout;
+        secondary.bind(plan.rightKey,plan.rightMode);
+        activePane=plan.activePane;
+        render({focus:false});
+        if(snapshot.folder){
+          try{
+            const folder=unwrap(await window.workspaceFiles.sessionOpenFolder());
+            if(folder)applyFolder(folder,{reveal:false});
+          }catch(error){warnings.push('工作文件夹：'+error.message);}
+        }
+        // Preserve the explicitly saved browsing folder until the next
+        // real document/pane switch; invalidate any previous async follower.
+        if(rootFolder)folderFollower.browse();
+      }
+    }
+  }catch(error){warnings.push('会话恢复失败：'+error.message);}
+  finally{
+    if(progress.open)progress.close();
+    startupFinishing=false;incomingReady=true;
+    if(!rootFolder)await folderFollower.follow(true);
+    try{await drainOpenFiles();}catch(error){warnings.push(error.message);}
+    if(warnings.length){
+      const notice=$('session-startup-notice');
+      $('session-startup-details').textContent=warnings.join('\n');
+      notice.hidden=false;
+    }
+    resolveReady();
+  }
+}
+$('session-startup-dialog').addEventListener('cancel',event=>event.preventDefault());
+$('session-startup-dismiss').onclick=()=>{$('session-startup-notice').hidden=true;};
+
+let sessionCloseFailure = null;
+async function saveClosingSession() {
+  await recentHistory?.flush();
+  await workbench?.flushPreferences?.().catch(showError);
+  if (startup.verify || typeof window.workspaceFiles.sessionSave !== 'function') return;
+  const request = captureSession({documents, folder: rootFolder?.path, left: doc()?.key,
+    right: secondary?.key, rightMode: secondary?.mode, layout, activePane});
+  const fingerprint = JSON.stringify(request);
+  // Optional metadata must not permanently prevent normal exit. A second
+  // close of the same session explicitly proceeds after the visible warning.
+  if (sessionCloseFailure === fingerprint) return;
+  try { unwrap(await window.workspaceFiles.sessionSave(request)); sessionCloseFailure = null; }
+  catch (error) {
+    sessionCloseFailure = fingerprint;
+    throw new Error('会话记录保存失败，原记录保留：'+error.message+'。再次关闭可继续退出（不保存本次会话）。');
+  }
+}
 window.workspaceFiles.onCloseRequested(async () => {
-  if (document.querySelector('dialog[open]') || closingTabs) return;
+  if (!incomingReady || startupFinishing || document.querySelector('dialog[open]') || closingTabs) return;
   try {
-    if (await closeDocuments(documents.map(item => item.key))) { await flushRecovery(); unwrap(await window.workspaceFiles.approveClose()); }
+    if (await closeDocuments(documents.map(item => item.key), {beforeRemove: saveClosingSession})) { await flushRecovery(); unwrap(await window.workspaceFiles.approveClose()); }
   } catch (error) { showError(error); }
 });
 if (!startup.verify) {
@@ -1326,6 +1457,146 @@ $('tab-menu').addEventListener('keydown', event => {
 $('choose-folder').onclick = chooseFolder;
 $('refresh-folder').onclick = refreshFolder;
 $('new-markdown').onclick = () => promptNewMarkdown('');
+function canRenameFiles() {
+  return recoveryReady && !recoveryFailure && !closingTabs && !incomingBusy && !scanning
+    && !pendingOpens && !droppedRequests.length && !composing && !secondary?.composing && !imagePickerBusy && !htmlExportBusy
+    && !documents.some(item => item.saving || imagePasteBusy.has(item) || imageDropBusy.has(item));
+}
+// Recycle operations intentionally require closed documents. Retain old
+// assets and never offer permanent deletion in the first implementation.
+async function loadOperationImpact(source) {
+  try {
+    if (!engine || typeof window.workspaceFiles.referenceInventory !== 'function') return unavailableOperationImpact();
+    const inventory = unwrap(await window.workspaceFiles.referenceInventory(source.root));
+    const parsed = collectWorkspaceReferences(inventory.documents, text => engine.vditor.lute.Md2HTML(text));
+    const checked = unwrap(await window.workspaceFiles.checkWorkspaceReferences({root:source.root,groups:parsed.groups}));
+    capture(); secondary?.capture();
+    return summarizeOperationImpact(inventory,parsed,checked,source.id,documents.filter(isDirty).length);
+  } catch { return unavailableOperationImpact(); }
+}
+let recycleSession = null, recycleBusy = false;
+const recycleDialog = $('recycle-dialog');
+const recycleSelect = $('recycle-record');
+const recycleConfirm = $('recycle-confirm');
+const recycleImpactAck = $('recycle-impact-ack');
+const recycleImpactRow = $('recycle-impact-row');
+const recycleImpactReport = $('recycle-impact-report');
+const recycleOpenKeys = () => documents.flatMap(item => item.file?.key ? [item.file.key] : []);
+recycleDialog.addEventListener('cancel', event => { if (recycleBusy) event.preventDefault(); });
+$('recycle-cancel').onclick = () => { if (!recycleBusy) recycleDialog.close(); };
+const recycleCanConfirm = () => recycleDialog.open && !recycleBusy && Boolean(recycleSession && (recycleSession.id
+  ? recycleSession.preview && recycleSession.impactReady && (!recycleSession.requiresAck || recycleImpactAck.checked)
+  : recycleSession.records?.has(recycleSelect.value)));
+recycleSelect.onchange = recycleImpactAck.onchange = () => { recycleConfirm.disabled = !recycleCanConfirm(); };
+async function openRecycle(source) {
+  if (!source.root || !canRenameFiles() || document.querySelector('dialog[open]')) throw new Error('请先完成当前文件操作。');
+  const session = { ...source, preview:null };
+  recycleSession = session;
+  recycleConfirm.disabled = true;
+  recycleSelect.hidden = Boolean(source.id);
+  recycleSelect.replaceChildren();
+  recycleImpactAck.checked = false; recycleImpactRow.hidden = true; recycleImpactReport.textContent = '';
+  $('recycle-error').textContent = '';
+  $('recycle-description').textContent = source.id ? '检查文档状态…' : '读取回收记录…';
+  recycleConfirm.textContent = source.id ? '确认移入回收站' : '恢复所选文档';
+  recycleDialog.showModal();
+  try {
+    if (source.id) {
+      const preview = unwrap(await window.workspaceFiles.prepareFileRename(source));
+      if (!recycleDialog.open || recycleSession !== session) return;
+      if (recycleOpenKeys().includes(preview.key)) throw new Error('请先保存并关闭该文件的标签页。');
+      session.preview = preview;
+      $('recycle-description').textContent = '将 ' + source.id + ' 移入当前工作区的回收站。原图片目录保留，其他文档的链接可能失效。可恢复，不永久删除。';
+      recycleImpactReport.textContent = '正在检查工作区引用影响…';
+      const impact = await loadOperationImpact(source);
+      if (!recycleDialog.open || recycleSession !== session) return;
+      session.impactReady = true; session.requiresAck = impact.requiresAck;
+      recycleImpactReport.textContent = impact.text;
+      recycleImpactRow.hidden = !impact.requiresAck;
+      recycleConfirm.disabled = !recycleCanConfirm();
+    } else {
+      const result = unwrap(await window.workspaceFiles.listRecycledDocuments(source.root));
+      if (!recycleDialog.open || recycleSession !== session) return;
+      session.records = new Map(result.records.map(record => [record.token, {...record}]));
+      for (const record of result.records) {
+        const option = document.createElement('option');
+        option.value = record.token;
+        const kind = {delete:'删除',rename:'重命名备份',move:'移动备份'}[record.kind] || '删除';
+        option.textContent = '[' + kind + '] ' + record.id + (record.successorId ? ' → ' + record.successorId : '') + ' · ' + new Date(record.createdAt * 1000).toLocaleString();
+        recycleSelect.append(option);
+      }
+      $('recycle-description').textContent = (result.records.length ? '恢复到原位置，禁止覆盖已有文件；迁移后的新文档不会删除或回退。' : '没有可恢复文档。') + (result.incomplete ? ' 部分记录未读取（异常记录 ' + (result.invalidCount || 0) + ' 项），请保留回收目录。' : '');
+      recycleConfirm.disabled = !result.records.length;
+    }
+  } catch (error) { if (recycleDialog.open && recycleSession === session) $('recycle-error').textContent = error.message; }
+}
+recycleConfirm.onclick = async () => {
+  const session = recycleSession;
+  if (!session || recycleConfirm.disabled || !recycleCanConfirm()) return;
+  const token = recycleSelect.value;
+  const expected = session.records?.get(token);
+  if (!session.id && !expected) return;
+  recycleBusy = true; recycleConfirm.disabled = true; recycleSelect.disabled = true; recycleImpactAck.disabled = true; $('recycle-cancel').disabled = true;
+  try {
+    if (!canRenameFiles()) throw new Error('文件状态已变化。');
+    await flushRecovery();
+    if (!canRenameFiles()) throw new Error('文件状态已变化。');
+    if (!recycleDialog.open || recycleSession !== session) throw new Error('操作已取消，请重新确认。');
+    const openKeys = recycleOpenKeys();
+    if (session.id && openKeys.includes(session.preview.key)) throw new Error('请先关闭该文件的标签页。');
+    const record = session.id
+      ? unwrap(await window.workspaceFiles.recycleDocument({root:session.root,id:session.id,revision:session.preview.revision,openKeys}))
+      : unwrap(await window.workspaceFiles.restoreRecycledDocument({root:session.root,token,expected,openKeys}));
+    // The native operation has committed; never offer a second confirmation
+    // for the same record even if the directory refresh fails.
+    try { if (rootFolder?.path === session.root) await refreshFolder(); }
+    finally { recycleDialog.close(); }
+    $('status').textContent = (session.id ? '已移入回收站 · ' : '已恢复 · ') + record.id;
+  } catch (error) {
+    if (recycleDialog.open) $('recycle-error').textContent = error.message;
+    else showError(error);
+  } finally {
+    recycleBusy = false; recycleSelect.disabled = false; recycleImpactAck.disabled = false; $('recycle-cancel').disabled = false;
+    recycleConfirm.disabled = !recycleCanConfirm();
+  }
+};
+const fileRename = bindFileRename({
+  dialog: $('rename-file-dialog'), form: $('rename-file-form'), input: $('rename-file-name'),
+  error: $('rename-file-error'), cancel: $('rename-file-cancel'), title: $('rename-file-title'),
+  destination: $('move-file-directory'), destinationRow: $('move-file-destination'),
+  inspectImpact: loadOperationImpact, impactReport: $('rename-impact-report'), impactAck: $('rename-impact-ack'), impactRow: $('rename-impact-row'),
+  prepare: async request => {
+    const preview = unwrap(await window.workspaceFiles.prepareFileRename(request));
+    capture(); secondary?.capture();
+    openRenameSnapshot(preview, documents, isDirty);
+    return preview;
+  },
+  rename: request => window.workspaceFiles.renameFile(request).then(unwrap),
+  previewAssets: request => window.workspaceFiles.previewAssetMigration(request).then(unwrap),
+  renameAssets: request => window.workspaceFiles.renameAssetMigration(request).then(unwrap),
+  canStart: () => canRenameFiles() && !document.querySelector('dialog[open]'),
+  beforeRename: async preview => {
+    if (!canRenameFiles()) throw new Error('请先完成当前文件操作。');
+    capture(); secondary?.capture();
+    openRenameSnapshot(preview, documents, isDirty);
+    // Drain prior draft writes before changing a clean document's disk identity.
+    await flushRecovery();
+    if (!canRenameFiles()) throw new Error('文件操作状态已变化，请重试。');
+    const item = openRenameSnapshot(preview, documents, isDirty);
+    return { ...(item ? { documentKey: item.file.key } : {}),
+      openKeys: documents.flatMap(entry => entry.file?.key ? [entry.file.key] : []) };
+  },
+  onSuccess: async (result, scope) => {
+    if ('renamed' in result) { await applyAssetMigrationOutcome(result); return; }
+    const item = documents.find(entry => entry.file?.key === result.oldKey);
+    applyRenamedIdentity(item, result, secondary);
+    secondary?.refresh();
+    updateUI();
+    try { if (rootFolder?.path === scope) { await refreshFolder(); await revealTreeEntry(result.id); } }
+    catch (failure) { showError(new Error('文件已重命名，但目录刷新失败：' + failure.message)); return; }
+    $('status').textContent = (result.moved ? '已移动 · ' : '已重命名 · ') + result.id;
+  },
+});
 $('new-file-cancel').onclick = () => $('new-file-dialog').close();
 $('new-file-form').onsubmit = async event => {
   event.preventDefault();
@@ -1377,9 +1648,14 @@ $('parent-folder').onclick = async () => {
   finally { $('parent-folder').disabled = !rootFolder || /^[A-Za-z]:[\\/]?$/.test(rootFolder.path) || rootFolder.path === '/'; }
 };
 let htmlExportBusy = false;
-async function exportCurrentHtml() {
+const printPreview = bindPrintPreview({ dialog: $('print-dialog'), frame: $('print-frame'),
+  paper: $('print-paper'), margin: $('print-margin'), title: $('print-title'),
+  note: $('print-note'), confirm: $('print-confirm'), close: $('print-close'), onError: showError,
+  exportPdf: typeof window.workspaceFiles.exportPdf === 'function' ? async request => unwrap(await window.workspaceFiles.exportPdf(request)) : null });
+async function exportCurrentHtml(intent = 'html') {
   const item = focusedDoc();
-  if (!item || item.kind !== 'markdown' || htmlExportBusy || composing || secondary?.composing) return;
+  if (!item || item.kind !== 'markdown' || htmlExportBusy || composing || secondary?.composing
+    || (intent !== 'html' && document.querySelector('dialog[open]'))) return;
   htmlExportBusy = true;
   try {
     const right = activePane === 'right';
@@ -1393,14 +1669,128 @@ async function exportCurrentHtml() {
       markdown = preserveUnchangedTables(markdown, preserveProtectedBlocks(markdown, viewEngine.getValue())).replace(/\r?\n/g, item.lineEnding || '\n');
     }
     const snapshot = { markdown, title: item.name, documentKey: item.file?.key };
-    const exported = await buildStandaloneHtml({ ...snapshot,
+    const build = printOptions => buildStandaloneHtml({ ...snapshot,
       renderMarkdown: text => engine.vditor.lute.Md2HTML(text),
-      readImage: request => window.workspaceFiles.readExportImage(request), highlight: window.hljs,
+      readImage: request => window.workspaceFiles.readExportImage(request), highlight: window.hljs, printOptions,
     });
+    if (intent !== 'html') {
+      const exported = await build({paper:'A4',margin:'normal'});
+      printPreview.open({ ...exported, title: snapshot.title, intent });
+      return;
+    }
+    const exported = await build(null);
     const target = unwrap(await window.workspaceFiles.exportHtml({ name: snapshot.title, html: exported.html }));
     $('status').textContent = target ? '已导出 HTML：' + target + (exported.warnings.length ? ' · ' + exported.warnings.join(' ') : '') : '已取消 HTML 导出。';
   } catch (error) { showError(error); }
   finally { htmlExportBusy = false; }
+}
+
+let referenceAuditSequence = 0;
+async function inspectWorkspaceReferences(root, focusId = null) {
+  const dialog = $('reference-audit-dialog'), report = $('reference-audit-report');
+  if (!root || !engine || !canRenameFiles() || document.querySelector('dialog[open]')) {
+    showError(new Error('请先打开工作区并完成当前文件操作。')); return;
+  }
+  const sequence = ++referenceAuditSequence;
+  const current = () => dialog.open && sequence === referenceAuditSequence;
+  report.textContent = '正在读取已保存的 Markdown 文档…';
+  dialog.showModal();
+  try {
+    const inventory = unwrap(await window.workspaceFiles.referenceInventory(root));
+    if (!current()) return;
+    const parsed = collectWorkspaceReferences(inventory.documents, text => engine.vditor.lute.Md2HTML(text));
+    const checked = unwrap(await window.workspaceFiles.checkWorkspaceReferences({root,groups:parsed.groups}));
+    if (current()) report.textContent = formatWorkspaceReferences(inventory,parsed,checked,focusId,documents.filter(item=>item.file || isDirty(item)).length);
+  } catch (error) { if (current()) report.textContent = error.message || String(error); }
+}
+$('reference-audit-close').onclick = () => $('reference-audit-dialog').close();
+
+let auditSequence = 0;
+$('asset-audit-close').onclick = () => $('asset-audit-dialog').close();
+async function inspectCurrentAssets() {
+  const item = focusedDoc(), dialog = $('asset-audit-dialog');
+  if (!item?.file || item.kind !== 'markdown' || !canRenameFiles() || document.querySelector('dialog[open]')) {
+    showError(new Error('请先保存或打开 Markdown，并完成当前文件操作。')); return;
+  }
+  capture(); secondary?.capture();
+  if (isDirty(item) || item.externalChanged || item.missing) {
+    showError(new Error('请先保存或重新载入 Markdown，再检查磁盘图片资源。')); return;
+  }
+  const sequence = ++auditSequence;
+  const key = item.file.key, revision = item.file.revision, markdown = item.savedText;
+  $('asset-audit-document').textContent = item.name;
+  $('asset-audit-report').textContent = '正在检查本地资源…';
+  dialog.showModal();
+  try {
+    const refs = collectImageReferences(markdown, text => engine.vditor.lute.Md2HTML(text));
+    const report = unwrap(await window.workspaceFiles.auditImageAssets({ documentKey: key, revision, paths: refs.paths }));
+    if (dialog.open && sequence === auditSequence) $('asset-audit-report').textContent = formatAssetAudit(report, refs.truncated);
+  } catch (failure) {
+    if (dialog.open && sequence === auditSequence) $('asset-audit-report').textContent = failure.message || String(failure);
+  }
+}
+
+const assetMigration = bindAssetMigration({
+  dialog: $('asset-migration-dialog'), form: $('asset-migration-form'), input: $('asset-migration-name'),
+  report: $('asset-migration-report'), cancel: $('asset-migration-cancel'),
+  preview: request => window.workspaceFiles.previewAssetMigration(request).then(unwrap),
+  copy: request => window.workspaceFiles.copyAssetMigration(request).then(unwrap),
+  rename: request => window.workspaceFiles.renameAssetMigration(request).then(unwrap),
+  beforeConfirm: async request => {
+    const validate = () => {
+      capture(); secondary?.capture();
+      const item = documents.find(entry => entry.file?.key === request.documentKey);
+      if (!canRenameFiles() || !item || isDirty(item) || item.missing || item.externalChanged
+        || item.file.revision !== request.revision) throw new Error('文档状态已变化，请取消并重新预览。');
+    };
+    validate();
+    if (request.rename) { await flushRecovery(); validate(); }
+  },
+  onSuccess: applyAssetMigrationOutcome,
+});
+async function applyAssetMigrationOutcome(target) {
+    if (typeof target === 'string') {
+      if (rootFolder) await refreshFolder();
+      $('status').textContent = '已创建迁移副本 · ' + target;
+      return;
+    }
+    if (!target.renamed) {
+      if (rootFolder) await refreshFolder();
+      $('status').textContent = target.warning || '已创建副本，原文档不变。';
+      return;
+    }
+    const item = documents.find(entry => entry.file?.key === target.oldKey);
+    if (item) {
+      applyRenamedIdentity(item, target, secondary);
+      item.file = { ...item.file, content: target.content };
+      item.savedText = target.content;
+      // Old undo snapshots refer to the old asset namespace. Starting a
+      // new history is explicitly disclosed in the confirmation preview.
+      item.history = new DocumentHistory(target.content);
+      item.externalChanged = false; item.missing = false; item.saveError = '';
+      if (item === doc()) render({ focus: false });
+      secondary?.refresh({ force: true });
+      updateUI();
+    }
+    if (rootFolder) await refreshFolder();
+    const message = (target.moved ? '已移动 · ' : '已重命名 · ') + target.path + ' · 原文备份：' + target.backupPath;
+    $('status').textContent = message;
+    // Keep a copyable record even if a later editor-state refresh updates
+    // the transient status bar. The actual backup also remains on disk.
+    $('status').title = message;
+}
+function migrateCurrentAssets() {
+  const item = focusedDoc();
+  if (!item?.file || item.kind !== 'markdown' || !canRenameFiles() || document.querySelector('dialog[open]')) {
+    showError(new Error('请先保存或打开 Markdown，并完成当前文件操作。')); return;
+  }
+  capture(); secondary?.capture();
+  if (isDirty(item) || item.externalChanged || item.missing) {
+    showError(new Error('请先保存或重新载入 Markdown，再迁移图片。')); return;
+  }
+  const name = item.name.replace(/(\.[^.]+)$/, ' - 副本$1');
+  assetMigration.open({ documentKey: item.file.key, revision: item.file.revision, rename: false,
+    openKeys: documents.flatMap(entry => entry.file?.key ? [entry.file.key] : []) }, name);
 }
 
 const captureBoth = () => { capture(); secondary?.capture(); };
@@ -1408,12 +1798,18 @@ encodingMenu = bindEncodingMenu({ current: focusedDoc, capture: captureBoth, isD
   convert: (item, format) => saveDocument(item, false, format),
   reload: async (item, encoding) => { const file = unwrap(await window.workspaceFiles.reloadEncoding({ key: item.file.key, encoding })); applyDisk(item, file); await flushRecovery(); }, onError: showError });
 comparison = bindComparison({ pair: () => layout === 'files' ? [doc(), secondary?.document] : [], capture: captureBoth, onError: showError });
+recentHistory = bindRecentHistory({ host: window.workspaceFiles, dialog: $('recent-dialog'), list: $('recent-list'),
+  note: $('recent-note'), clear: $('recent-clear'), close: $('recent-close'), onError: showError,
+  accept: result => acceptExternal(result) });
 workbench = bindWorkbench({ preferences: startup.preferences, setMode, setLayout,
   getEditor: () => (activePane === 'right' ? $('right-source') : source).codeEditor,
   getDocument: focusedDoc, getMode: () => activePane === 'right' ? secondary?.mode : mode,
   compareFiles: () => comparison.open(), canCompare: () => !$('compare-files').disabled,
   getLayout: () => layout, closeCurrent: () => focusedDoc() && closeDocuments([focusedDoc().key]),
-  exportHtml: exportCurrentHtml,
+  exportHtml: exportCurrentHtml, inspectAssets: inspectCurrentAssets, migrateAssets: migrateCurrentAssets, renameCurrent: () => { const item = focusedDoc(); if (item?.file) return fileRename.open({ id: item.file.id, root: item.file.root }).catch(showError); },
+  moveCurrent: () => { const item = focusedDoc(); if (item?.file) return fileRename.open({ id: item.file.id, root: item.file.root }, true).catch(showError); },
+  printDocument: () => exportCurrentHtml('print'), exportPdf: () => exportCurrentHtml('pdf'),
+  openRecent: () => recentHistory.open(),
   findCurrent: () => findPanel?.open(), replaceCurrent: () => findPanel?.openReplace(), onError: showError });
 
 findPanel = bindFindPanel({
@@ -1552,14 +1948,14 @@ engine = new Vditor('rich', {
       onReady: (root, viewEngine) => bindEditorControls(root, viewEngine, () => secondary.document, 'right'),
     });
     secondary.ready.then(async () => {
-      incomingReady = true;
       if (startup.drafts.length) {
         $('recovery-message').textContent = `上次留下了 ${startup.drafts.length} 篇未保存的文档，是否恢复？`;
         $('recovery-dialog').showModal();
-      } else if (startup.recoveryError) showError(new Error(startup.recoveryError));
-      await drainOpenFiles();
-      resolveReady();
-    });
+        // The window is ready for the draft decision, but incoming file
+        // processing and session restoration remain gated.
+        resolveReady();
+      } else await finishStartup();
+    }).catch(showError);
   },
 });
 

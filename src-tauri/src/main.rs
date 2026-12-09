@@ -2,6 +2,12 @@
 
 mod image_assets;
 mod html_export;
+mod file_rename;
+mod recycle;
+mod reference_audit;
+mod asset_migration;
+mod pdf_export;
+mod session;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -29,6 +35,9 @@ const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 #[derive(Default)]
 struct WorkspaceState {
     opened_files: Mutex<HashMap<String, OpenedFile>>,
+    // Serialize identity registration and file rename so an in-flight read
+    // cannot register the old path after it has moved.
+    file_identity: Mutex<()>,
     known_roots: Mutex<HashSet<PathBuf>>,
     active_root: Mutex<Option<PathBuf>>,
     pending_files: Mutex<Vec<PendingPath>>,
@@ -271,7 +280,8 @@ fn read_preferences(app: &AppHandle) -> Result<Value, String> {
 }
 
 fn normalize_preferences(value: &Value) -> Value {
-    let mut result = json!({ "theme": "light", "sidebar": "files", "readingZoom": 100 });
+    let mut result = json!({ "theme": "light", "sidebar": "files", "readingZoom": 100, "startupSession": "blank" });
+    if value.get("startupSession").and_then(Value::as_str) == Some("restore") { result["startupSession"] = json!("restore"); }
     if let Some(theme) = value.get("theme").and_then(Value::as_str) {
         if ["light", "dark", "cream", "gray"].contains(&theme) {
             result["theme"] = json!(theme);
@@ -484,6 +494,7 @@ fn add_known_root(state: &WorkspaceState, root: &Path) -> Result<(), String> {
 
 fn resolve_path(state: &WorkspaceState, id: &str, root: &str) -> Result<(PathBuf, PathBuf), String> {
     let root_path = dunce::canonicalize(root).map_err(|error| error.to_string())?;
+    recycle::reject_protected(&root_path)?;
     let known = state.known_roots.lock().map_err(|_| "目录状态不可用。".to_string())?;
     if !known.contains(&root_path) {
         return Err("请先打开这个文件夹。".to_string());
@@ -494,6 +505,7 @@ fn resolve_path(state: &WorkspaceState, id: &str, root: &str) -> Result<(PathBuf
         return Err("文件路径无效。".to_string());
     }
     let full_path = dunce::canonicalize(root_path.join(relative)).map_err(|error| error.to_string())?;
+    recycle::reject_protected(&full_path)?;
     if !full_path.starts_with(&root_path) {
         return Err("只能打开当前文件夹内的文件。".to_string());
     }
@@ -509,6 +521,7 @@ fn list_directory(root: &Path, directory: &Path) -> Result<Vec<DirectoryEntry>, 
         if file_type.is_symlink() { continue; }
         let path = item.path();
         let name = item.file_name().to_string_lossy().into_owned();
+        if name.to_ascii_lowercase() == ".sm-recycle" { continue; }
         let relative = path.strip_prefix(root).map_err(|error| error.to_string())?;
         let id = relative.to_string_lossy().replace('\\', "/");
         if file_type.is_dir() {
@@ -533,6 +546,7 @@ fn list_directory(root: &Path, directory: &Path) -> Result<Vec<DirectoryEntry>, 
 
 fn open_folder(state: &WorkspaceState, folder_path: &Path, activate: bool) -> Result<FolderInfo, String> {
     let root = dunce::canonicalize(folder_path).map_err(|error| error.to_string())?;
+    recycle::reject_protected(&root)?;
     if !root.is_dir() { return Err("请选择一个文件夹。".to_string()); }
     add_known_root(state, &root)?;
     if activate {
@@ -552,7 +566,19 @@ fn read_absolute(
     root_override: Option<&Path>,
     requested_encoding: Option<&str>,
 ) -> Result<FileInfo, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
+    read_absolute_locked(state, file_path, root_override, requested_encoding)
+}
+
+// Caller holds file_identity. Avoid recursively locking it in save/inspect.
+fn read_absolute_locked(
+    state: &WorkspaceState,
+    file_path: &Path,
+    root_override: Option<&Path>,
+    requested_encoding: Option<&str>,
+) -> Result<FileInfo, String> {
     let full_path = dunce::canonicalize(file_path).map_err(|error| error.to_string())?;
+    recycle::reject_protected(&full_path)?;
     let metadata = fs::metadata(&full_path).map_err(|error| error.to_string())?;
     if !metadata.is_file() { return Err("请选择一个文本文件。".to_string()); }
     if metadata.len() > MAX_FILE_BYTES { return Err("此原型暂支持打开 20 MB 以内的文本文件。".to_string()); }
@@ -894,7 +920,11 @@ async fn save_as(
     let target = selected.into_path().map_err(|error| error.to_string())?;
     let parent = dunce::canonicalize(target.parent().ok_or_else(|| "保存路径无效。".to_string())?).map_err(|error| error.to_string())?;
     let target = parent.join(target.file_name().ok_or_else(|| "保存路径无效。".to_string())?);
+    recycle::reject_protected(&target)?;
     let key = path_key(&target);
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
+    // Serialize the write and identity registration with rename while retaining
+    // existing Save As behavior for recovered or missing documents.
     for open_key in &request.open_keys {
         if Some(open_key) != request.key.as_ref() && open_key == &key {
             return Err("目标文件已在其他标签页打开，请选择其他位置。".to_string());
@@ -906,33 +936,36 @@ async fn save_as(
     let bytes = encode_text(&request.content, encoding, bom)?;
     write_atomic(&target, &bytes, expected.as_deref())?;
     add_known_root(&state, &parent)?;
-    read_absolute(&state, &target, Some(&parent), Some(encoding)).map(Some)
+    read_absolute_locked(&state, &target, Some(&parent), Some(encoding)).map(Some)
 }
 
 #[tauri::command]
 fn save(state: State<'_, WorkspaceState>, request: SaveRequest) -> Result<FileInfo, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     let opened = state.opened_files.lock().map_err(|_| "文件状态不可用。".to_string())?
         .get(&request.key).cloned().ok_or_else(|| "请先打开这个文件。".to_string())?;
     let encoding = request.format.as_ref().map(|value| value.encoding.as_str()).unwrap_or(opened.encoding.as_str());
     let bom = request.format.as_ref().map(|value| value.bom).unwrap_or(opened.bom);
     let bytes = encode_text(&request.content, encoding, bom)?;
     write_atomic(&opened.path, &bytes, Some(&request.revision))?;
-    read_absolute(&state, &opened.path, Some(&opened.root), Some(encoding))
+    read_absolute_locked(&state, &opened.path, Some(&opened.root), Some(encoding))
 }
 
 #[tauri::command]
 fn reload_encoding(state: State<'_, WorkspaceState>, request: ReloadEncodingRequest) -> Result<FileInfo, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     let opened = state.opened_files.lock().map_err(|_| "文件状态不可用。".to_string())?
         .get(&request.key).cloned().ok_or_else(|| "请先打开这个文件。".to_string())?;
-    read_absolute(&state, &opened.path, Some(&opened.root), Some(&request.encoding))
+    read_absolute_locked(&state, &opened.path, Some(&opened.root), Some(&request.encoding))
 }
 
 #[tauri::command]
 fn inspect(state: State<'_, WorkspaceState>, key: String) -> Result<Value, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     let opened = state.opened_files.lock().map_err(|_| "文件状态不可用。".to_string())?
         .get(&key).cloned().ok_or_else(|| "请先打开这个文件。".to_string())?;
     if !opened.path.exists() { return Ok(json!({ "missing": true })); }
-    read_absolute(&state, &opened.path, Some(&opened.root), opened.selected_encoding.as_deref())
+    read_absolute_locked(&state, &opened.path, Some(&opened.root), opened.selected_encoding.as_deref())
         .map(|file| json!(file))
 }
 
@@ -1096,23 +1129,38 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(WorkspaceState::default())
+        .manage(session::SessionState::default())
         .manage(CloseState::default())
+        .manage(pdf_export::PdfState::default())
+        .register_uri_scheme_protocol("smpdf", pdf_export::document_response)
         .invoke_handler(tauri::generate_handler![
-            html_export::export_html, html_export::read_export_image,
+            html_export::export_html, html_export::read_export_image, pdf_export::export_pdf,
+            file_rename::prepare_file_rename, file_rename::rename_file,
+            recycle::recycle_document, recycle::list_recycled_documents, recycle::restore_recycled_document,
+            reference_audit::reference_inventory, reference_audit::check_workspace_references,
+            asset_migration::preview_asset_migration, asset_migration::copy_asset_migration, asset_migration::rename_asset_migration,
+            session::recent_list, session::recent_record, session::recent_remove, session::recent_clear, session::recent_open,
+            session::session_load, session::session_save, session::session_open_tab, session::session_open_folder,
             startup, preferences, choose_folder, open_file, parent_folder, active_folder,
             take_open_files, open_default_apps, save_as, save, reload_encoding, inspect,
             list, read, create_markdown, entry_action, file_action, describe_link,
             activate_link, write_recovery, read_recovery, approve_close,
             image_assets::import_image_bytes, image_assets::choose_image_and_import,
-            image_assets::read_image_asset,
+            image_assets::read_image_asset, image_assets::audit_image_assets,
             import_dropped_images, discard_dropped_images
         ])
         .setup(|app| {
             app.state::<WorkspaceState>().queue_paths(initial_paths());
             Ok(())
         })
-        .on_window_event(|window, event| match event {
+        .on_window_event(|window, event| {
+            if window.label() != "main" { return; }
+            match event {
             WindowEvent::CloseRequested { api, .. } => {
+                if window.state::<pdf_export::PdfState>().is_busy() {
+                    api.prevent_close();
+                    return;
+                }
                 let state = window.state::<CloseState>();
                 if !state.approved.swap(false, Ordering::SeqCst) {
                     api.prevent_close();
@@ -1129,6 +1177,7 @@ fn main() {
                 }));
             }
             _ => {}
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running SuperMarkdown Tauri POC");

@@ -125,8 +125,8 @@ dialog p { line-height: 1.8; font-size: 14px; }
 #right-rich .vditor-panel svg { width: 18px; height: 18px; }
 #right-rich .outline-navigation > .vditor-panel { display: none !important; }
 .new-markdown { display: block; width: 100%; text-align: left; font-size: 13px; margin-top: 4px; }
-#new-file-name { width: 100%; margin-top: 10px; padding: 9px; font: inherit; border: 1px solid #bbcdb5; border-radius: 5px; }
-#new-file-error { color: #a33e32; min-height: 20px; }
+#new-file-name, #rename-file-name { width: 100%; margin-top: 10px; padding: 9px; font: inherit; border: 1px solid #bbcdb5; border-radius: 5px; }
+#new-file-error, #rename-file-error { color: #a33e32; min-height: 20px; }
 #toolbar-tooltip { position: fixed; z-index: 1200; max-width: min(400px, calc(100vw - 16px)); padding: 7px 10px; color: white; background: #294338; border-radius: 5px; font-size: 13px; line-height: 1.5; pointer-events: none; box-shadow: 0 3px 12px #0002; }
 .vditor-toolbar .vditor-tooltipped::before, .vditor-toolbar .vditor-tooltipped::after { display: none !important; }
 /* 工作台主题：同一组语义颜色覆盖编辑器、菜单和弹窗。 */
@@ -212,7 +212,7 @@ footer { background:var(--surface-2); border-color:var(--border); color:var(--mu
 .tab-menu hr { border-color:var(--border); }
 .tab-menu button { border-radius:7px; min-height:38px; }
 .tab-menu [aria-checked=true] { background:var(--tint); color:var(--accent); }
-#new-file-name, .vditor-input { background:var(--surface); border-color:var(--border); color:var(--text); }
+#new-file-name, #rename-file-name, .vditor-input { background:var(--surface); border-color:var(--border); color:var(--text); }
 #close-cancel { background:var(--tint); }
 #link-target, #toolbar-tooltip { color:var(--surface); background:var(--text); border-color:var(--border); border-radius:8px; }
 .editor-pane.file-drop-target::after { background:var(--tint); color:var(--accent); border-color:var(--accent); opacity:.94; }
@@ -380,3 +380,29 @@ main { border-radius:12px 12px 0 0; }
 .replace-row input { flex:1 1 180px; min-width:100px; max-width:390px; padding:7px 9px; font:inherit; font-size:13px; color:var(--text,#24332d); border:1px solid var(--border,#dce4d8); border-radius:6px; background:var(--surface-2,#fff); }
 .replace-row button { font-size:13px; min-height:30px; }
 #replace-note { color:var(--muted,#758076); flex:1 1 300px; line-height:1.5; overflow-wrap:anywhere; }
+
+#asset-audit-dialog { width:min(720px, 90vw); }
+#asset-audit-report { max-height:55vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; padding:12px; border:1px solid var(--border); border-radius:6px; }
+
+#asset-migration-name { width:100%; margin-top:10px; padding:9px; font:inherit; border:1px solid var(--border); background:var(--surface); color:var(--text); border-radius:5px; }
+#asset-migration-report { white-space:pre-wrap; overflow-wrap:anywhere; max-height:40vh; overflow:auto; font:inherit; }
+
+#reference-audit-dialog { width: min(760px, 90vw); }
+#reference-audit-report { max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+
+.operation-impact { max-height: 24vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: .9em; }
+.operation-impact:empty { display: none; }
+#rename-impact-row[hidden], #recycle-impact-row[hidden] { display: none; }
+#rename-impact-ack, #recycle-impact-ack { width: auto; }
+
+/* Isolated print preview. */
+#print-dialog { width:min(1080px,96vw); height:min(900px,94vh); max-width:96vw; max-height:94vh; padding:12px; display:none; }
+#print-dialog[open] { display:flex; flex-direction:column; gap:8px; }
+.print-toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.print-toolbar strong { flex:1; min-width:120px; }
+#print-note { margin:0; font-size:12px; }
+#print-frame { flex:1; min-height:0; width:100%; border:1px solid #cbd5e1; background:#fff; }
+
+#recent-dialog{width:min(720px,94vw);max-height:85vh}#recent-list{max-height:52vh;overflow:auto}.recent-entry{display:flex;gap:8px;align-items:center;border-bottom:1px solid #8883;padding:6px 0}.recent-open{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.recent-remove{flex-shrink:0}#recent-note{font-size:12px;overflow-wrap:anywhere}
+
+#session-startup-notice:not([hidden]){display:flex;align-items:center;gap:8px;padding:6px 12px;border-top:1px solid #8884;font-size:12px}#session-startup-details{flex:1;white-space:pre-wrap;overflow-wrap:anywhere;max-height:100px;overflow:auto;margin:0}#session-startup-dismiss{flex-shrink:0}

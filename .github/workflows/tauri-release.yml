@@ -82,6 +82,8 @@ jobs:
           ## 发布后验收
           中文输入法、文件关联、拖放、恢复、覆盖安装、WebView2 缺失/离线安装，以及启动和内存表现仍应在目标 Windows 设备验证。
 
+          1.0.0 的功能范围与已知限制见 docs/releases/1.0.0.md（如存在）。
+
           Build commit: $env:GITHUB_SHA
           "@ | Set-Content -Path "release-notes.md" -Encoding utf8
           "Installer: $($installer.Name) ($($installer.Length) bytes)" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
@@ -92,7 +94,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $installer = Get-ChildItem -LiteralPath "." -Filter "SuperMarkdown-*-windows-x64-setup.exe" -File | Select-Object -First 1
+          $installer = Get-ChildItem -LiteralPath "src-tauri/target/release/bundle/nsis" -Filter "SuperMarkdown-*-windows-x64-setup.exe" -File | Select-Object -First 1
           if (-not $installer) { throw "Installer asset not found." }
           if (gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null) {
             gh release upload $tag $installer.FullName "SHA256SUMS.txt" --repo $env:GITHUB_REPOSITORY --clobber

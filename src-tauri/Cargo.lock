@@ -3589,7 +3589,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "supermarkdown"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "arboard",
  "dunce",
@@ -3605,6 +3605,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "url",
  "uuid",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 
