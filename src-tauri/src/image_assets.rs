@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{OpenedFile, WorkspaceState};
 
 pub(crate) const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const SEGMENT_ESCAPES: &AsciiSet = &CONTROLS
+pub(crate) const SEGMENT_ESCAPES: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'#')
     .add(b'%')
@@ -216,6 +216,7 @@ pub(crate) fn import_dropped_path(
 fn import_bytes(state: &WorkspaceState, key: &str, bytes: &[u8])
     -> Result<ImageImportResult, String>
 {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。".to_string())?;
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
         return Err("图片必须是非空文件，大小不超过 8 MiB。".to_string());
     }
@@ -318,6 +319,142 @@ pub(crate) fn read_image_asset(state: State<'_, WorkspaceState>, request: ReadIm
     read_bytes(&state, &request)
 }
 
+// Read-only migration preflight: enumerate only the current document's
+// managed folder. Renderer paths are comparison data, never read targets.
+const MAX_AUDIT_ITEMS: usize = 512;
+const MAX_AUDIT_REFERENCES: usize = 256;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AssetAuditRequest {
+    document_key: String,
+    revision: String,
+    paths: Vec<String>,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AuditFile {
+    name: String,
+    status: &'static str,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AuditReference {
+    path: String,
+    status: &'static str,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AssetAudit {
+    folder: String,
+    folder_exists: bool,
+    truncated: bool,
+    files: Vec<AuditFile>,
+    references: Vec<AuditReference>,
+}
+
+fn audit_redirected(info: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if info.file_attributes() & 0x400 != 0 { return true; }
+    }
+    info.file_type().is_symlink()
+}
+
+pub(crate) fn managed_filename(name: &str) -> Option<&str> {
+    let (uuid, ext) = name.rsplit_once('.')?;
+    if uuid.len() != 36 || !matches!(ext, "png" | "jpg" | "gif" | "webp")
+        || Uuid::parse_str(uuid).ok()?.to_string() != uuid {
+        return None;
+    }
+    Some(ext)
+}
+
+pub(crate) fn audit_entry(path: &Path, name: &str) -> &'static str {
+    let Some(ext) = managed_filename(name) else { return "unknown"; };
+    let Ok(info) = fs::symlink_metadata(path) else { return "unreadable"; };
+    if audit_redirected(&info) || !info.is_file() || info.len() > MAX_IMAGE_BYTES as u64 {
+        return "unsafe";
+    }
+    if dunce::canonicalize(path).ok().as_deref() != Some(path) { return "unsafe"; }
+    let Ok(file) = File::open(path) else { return "unreadable"; };
+    let mut header = Vec::new();
+    if file.take(12).read_to_end(&mut header).is_err() { return "unreadable"; }
+    if detect_image(&header).map(|(kind, _)| kind) == Some(ext) { "valid_header" } else { "invalid_header" }
+}
+
+fn audit_assets(state: &WorkspaceState, request: AssetAuditRequest) -> Result<AssetAudit, String> {
+    let _identity = state.file_identity.lock().map_err(|_| "文件状态不可用。")?;
+    if request.paths.len() > MAX_AUDIT_REFERENCES || request.paths.iter().any(|p| p.len() > 2048) {
+        return Err("图片引用检查超出数量或长度限制。".into());
+    }
+    let (folder, folder_name) = verified_document(state, &request.document_key)?;
+    let opened = state.opened_files.lock().map_err(|_| "文档状态不可用。")?
+        .get(&request.document_key).cloned().ok_or("文档身份已失效。")?;
+    let info = fs::symlink_metadata(&opened.path).map_err(|e| e.to_string())?;
+    if audit_redirected(&info) || !info.is_file() || info.len() > crate::MAX_FILE_BYTES {
+        return Err("文档路径不安全或超过大小限制。".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(&opened.path).map_err(|e| e.to_string())?.take(crate::MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > crate::MAX_FILE_BYTES || crate::revision_of(&bytes) != request.revision {
+        return Err("磁盘文档已变化，请重新载入或保存后再检查。".into());
+    }
+    let folder_exists = match fs::symlink_metadata(&folder) {
+        Ok(info) => {
+            if audit_redirected(&info) || !info.is_dir()
+                || dunce::canonicalize(&folder).map_err(|e| e.to_string())? != folder {
+                return Err("资源目录存在链接、重定向或类型异常，拒绝扫描。".into());
+            }
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut files = Vec::new();
+    let mut truncated = false;
+    if folder_exists {
+        for entry in fs::read_dir(&folder).map_err(|e| e.to_string())? {
+            if files.len() >= MAX_AUDIT_ITEMS { truncated = true; break; }
+            let entry = entry.map_err(|e| e.to_string())?;
+            let raw = entry.file_name();
+            let Some(name) = raw.to_str() else {
+                files.push(AuditFile { name: raw.to_string_lossy().into_owned(), status: "unknown" });
+                continue;
+            };
+            files.push(AuditFile { name: name.into(), status: audit_entry(&entry.path(), name) });
+        }
+        if audit_redirected(&fs::symlink_metadata(&folder).map_err(|e| e.to_string())?)
+            || dunce::canonicalize(&folder).map_err(|e| e.to_string())? != folder {
+            return Err("资源目录在扫描期间发生变化，请重新检查。".into());
+        }
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    let references = request.paths.into_iter().map(|path| {
+        let status = match percent_decode_str(&path).decode_utf8() {
+            Ok(decoded) => {
+                let relative = decoded.strip_prefix("./").unwrap_or(decoded.as_ref());
+                match relative.split_once('/') {
+                    Some((prefix, filename)) if prefix == folder_name && managed_filename(filename).is_some() =>
+                        files.iter().find(|file| file.name == filename).map(|file| file.status)
+                            .unwrap_or(if truncated { "not_checked" } else { "missing" }),
+                    _ => "outside_scope",
+                }
+            }
+            Err(_) => "outside_scope",
+        };
+        AuditReference { path, status }
+    }).collect();
+    Ok(AssetAudit { folder: folder_name, folder_exists, truncated, files, references })
+}
+
+#[tauri::command]
+pub(crate) fn audit_image_assets(state: State<'_, WorkspaceState>, request: AssetAuditRequest) -> Result<AssetAudit, String> {
+    audit_assets(&state, request)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +477,36 @@ mod tests {
             root: root.clone(), selected_encoding: None,
         });
         (state, root, key)
+    }
+
+    #[test]
+    fn migration_audit_is_read_only_and_reports_missing_and_outside_scope() {
+        let (state, root, key) = fixture();
+        let revision = crate::revision_of(&fs::read(root.join("中文 笔记.md")).unwrap());
+        let imported = import_bytes(&state, &key, &sample_png()).unwrap();
+        let missing = format!("中文 笔记.assets/{}.png", Uuid::new_v4());
+        let paths = vec![imported.relative_path.clone(), missing, "../secret.png".into(), "https://example.com/a.png".into()];
+        let result = audit_assets(&state, AssetAuditRequest { document_key: key.clone(), revision: revision.clone(), paths }).unwrap();
+        assert!(result.folder_exists);
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.references.iter().map(|r| r.status).collect::<Vec<_>>(), ["valid_header", "missing", "outside_scope", "outside_scope"]);
+        assert_eq!(fs::read_dir(root.join("中文 笔记.assets")).unwrap().count(), 1);
+        assert!(audit_assets(&state, AssetAuditRequest { document_key: key, revision: "stale".into(), paths: vec![] }).is_err());
+        assert_eq!(crate::revision_of(&fs::read(root.join("中文 笔记.md")).unwrap()), revision);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migration_audit_never_creates_a_missing_folder_and_rejects_untrusted_folder() {
+        let (state, root, key) = fixture();
+        let revision = crate::revision_of(&fs::read(root.join("中文 笔记.md")).unwrap());
+        let request = || AssetAuditRequest { document_key: key.clone(), revision: revision.clone(), paths: vec![] };
+        assert!(!audit_assets(&state, request()).unwrap().folder_exists);
+        assert!(!root.join("中文 笔记.assets").exists());
+        fs::write(root.join("中文 笔记.assets"), "not a folder").unwrap();
+        assert!(audit_assets(&state, request()).is_err());
+        assert!(audit_assets(&state, AssetAuditRequest { document_key: "unknown".into(), revision, paths: vec![] }).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

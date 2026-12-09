@@ -205,3 +205,45 @@ test('state changes during asset import never commit references to a changed tar
     assert.deepEqual(f.discarded, ['one'], state);
   }
 });
+
+test('native open queue is not read while a rename dialog owns the file identity', async () => {
+  const f = fixture();
+  const renameDialog = { open: true };
+  f.context.document.getElementById = id => id === 'rename-file-dialog' ? renameDialog : null;
+  f.results.push({ file: { key: 'old' } });
+  await f.context.receiveOpenFiles({});
+  assert.equal(f.results.length, 1);
+  assert.equal(f.opened.length, 0);
+  renameDialog.open = false;
+  await f.context.drainOpenFiles();
+  assert.equal(f.results.length, 0);
+  assert.equal(f.opened.length, 1);
+});
+
+test('native open queue waits until image migration applies its identity', async () => {
+  const f = fixture();
+  const dialog = { open: true };
+  f.context.document.getElementById = id => id === 'asset-migration-dialog' ? dialog : null;
+  f.results.push({ file: { key: 'old' } });
+  await f.context.receiveOpenFiles({});
+  assert.equal(f.results.length, 1);
+  assert.equal(f.opened.length, 0);
+  dialog.open = false;
+  await f.context.drainOpenFiles();
+  assert.equal(f.results.length, 0);
+  assert.equal(f.opened.length, 1);
+});
+
+test('native open queue waits until recycle or restore applies the result', async () => {
+  const f = fixture();
+  const dialog = { open: true };
+  f.context.document.getElementById = id => id === 'recycle-dialog' ? dialog : null;
+  f.results.push({ file: { key: 'old' } });
+  await f.context.receiveOpenFiles({});
+  assert.equal(f.results.length, 1);
+  assert.equal(f.opened.length, 0);
+  dialog.open = false;
+  await f.context.drainOpenFiles();
+  assert.equal(f.results.length, 0);
+  assert.equal(f.opened.length, 1);
+});
