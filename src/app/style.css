@@ -382,3 +382,5 @@ main { border-radius:12px 12px 0 0; }
 #replace-note { color:var(--muted,#758076); flex:1 1 300px; line-height:1.5; overflow-wrap:anywhere; }
 
 #recent-dialog{width:min(720px,94vw);max-height:85vh}#recent-list{max-height:52vh;overflow:auto}.recent-entry{display:flex;gap:8px;align-items:center;border-bottom:1px solid #8883;padding:6px 0}.recent-open{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.recent-remove{flex-shrink:0}#recent-note{font-size:12px;overflow-wrap:anywhere}
+
+#session-startup-notice:not([hidden]){display:flex;align-items:center;gap:8px;padding:6px 12px;border-top:1px solid #8884;font-size:12px}#session-startup-details{flex:1;white-space:pre-wrap;overflow-wrap:anywhere;max-height:100px;overflow:auto;margin:0}#session-startup-dismiss{flex-shrink:0}

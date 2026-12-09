@@ -23,3 +23,32 @@ test('sync restores a single identity and source right mode, no duplicate tab',a
  assert.equal(result.tabs.length,1);assert.equal(result.layout,'sync');assert.equal(result.leftKey,result.rightKey);
  assert.equal(result.rightMode,'source');
 });
+
+
+test('restore keeps draft object, preserves saved order, skips missing file, appends unnamed draft',async()=>{
+ const {restoreNamedSession}=await import('../src/app/session-snapshot.mjs');
+ const draft=named('b'),untitled={key:'untitled:x'},opened=[];
+ const snapshot={tabs:['a','b','missing','c'].map(key=>({key,path:key,mode:'source'}))};
+ const result=await restoreNamedSession({snapshot,existing:new Map([['b',draft],['untitled:x',untitled]]),
+ open:async key=>{opened.push(key);if(key==='missing')throw Error('不存在');return {key,content:'disk'};},
+ make:file=>named(file.key)});
+ assert.deepEqual(opened,['a','missing','c']);
+ assert.deepEqual(result.documents.map(item=>item.key),['a','b','c','untitled:x']);
+ assert.equal(result.documents[1],draft);assert.equal(result.documents[4-1],untitled);
+ assert.equal(result.warnings.length,1);assert.match(result.warnings[0],/missing.*不存在/);
+});
+test('restore rejects mismatched identity and cumulative text overflow without replacing drafts',async()=>{
+ const {restoreNamedSession}=await import('../src/app/session-snapshot.mjs');
+ const result=await restoreNamedSession({snapshot:{tabs:['a','b','c'].map(key=>({key,path:key}))},existing:new Map(),
+ open:async key=>({key:key==='a'?'wrong':key,content:'1234'}),make:file=>named(file.key),maxBytes:8});
+ assert.deepEqual(result.documents.map(item=>item.key),['b']);assert.equal(result.warnings.length,2);
+});
+test('restored layout preserves right active pane and degrades when either identity fails',async()=>{
+ const {planRestoredLayout}=await import('../src/app/session-snapshot.mjs');
+ const snapshot={leftKey:'a',rightKey:'b',rightMode:'source',activePane:'right',layout:'files'};
+ assert.deepEqual(planRestoredLayout(snapshot,[named('a'),named('b')]),{layout:'files',leftKey:'a',rightKey:'b',rightMode:'source',activePane:'right'});
+ assert.deepEqual(planRestoredLayout(snapshot,[named('a')]),{layout:'single',leftKey:'a',rightKey:null,rightMode:null,activePane:'left'});
+ const sync={...snapshot,rightKey:'a',layout:'sync'};
+ assert.equal(planRestoredLayout(sync,[named('a')]).rightMode,'source');
+ assert.equal(planRestoredLayout(sync,[]).layout,'single');
+});

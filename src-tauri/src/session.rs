@@ -284,3 +284,77 @@ mod snapshot_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+
+// Restoration only reads paths from the validated on-disk session. Never
+// authorize a renderer-provided absolute path or silently follow a redirect.
+fn restore_path(path:&str,key:Option<&str>)->Result<PathBuf,String>{
+    if !valid_path(path){return Err("会话路径无效。".into());}
+    let original=Path::new(path);
+    let canonical=dunce::canonicalize(original).map_err(|_|"路径不存在或无访问权限。")?;
+    if canonical!=original||key.is_some_and(|k|path_key(&canonical)!=k){
+        return Err("会话路径身份已改变，请手动重新打开。".into());
+    }
+    Ok(canonical)
+}
+fn restore_tab(state:&WorkspaceState,tab:&SessionTab)->Result<crate::FileInfo,String>{
+    let path=restore_path(&tab.path,Some(&tab.key))?;
+    let file=crate::read_absolute(state,&path,None,tab.selected_encoding.as_deref())?;
+    if file.key!=tab.key||Path::new(&file.path)!=path{return Err("会话文件身份已改变。".into());}
+    crate::add_known_root(state,Path::new(&file.root))?;
+    Ok(file)
+}
+fn restore_enabled(app:&AppHandle)->Result<(),String>{
+    if crate::read_preferences(app)?.get("startupSession").and_then(serde_json::Value::as_str)!=Some("restore"){
+        return Err("未启用启动会话恢复。".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+pub(crate) async fn session_open_tab(app:AppHandle,key:String)->Result<crate::FileInfo,String>{
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move||{
+        restore_enabled(&app)?;
+        let session=app.state::<SessionState>();
+        let _gate=session.gate.lock().map_err(|_|"会话状态不可用。")?;
+        let snapshot=load_snapshot(&snapshot_file(&app)?)?.ok_or("没有会话记录。")?;
+        let tab=snapshot.tabs.iter().find(|t|t.key==key).ok_or("标签不在保存的会话中。")?;
+        restore_tab(&app.state::<WorkspaceState>(),tab)
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub(crate) async fn session_open_folder(app:AppHandle)->Result<Option<crate::FolderInfo>,String>{
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move||{
+        restore_enabled(&app)?;
+        let session=app.state::<SessionState>();
+        let _gate=session.gate.lock().map_err(|_|"会话状态不可用。")?;
+        let snapshot=load_snapshot(&snapshot_file(&app)?)?.ok_or("没有会话记录。")?;
+        let Some(folder)=snapshot.folder else{return Ok(None)};
+        let canonical=restore_path(&folder,None)?;
+        open_folder(&app.state::<WorkspaceState>(),&canonical,true).map(Some)
+    }).await.map_err(|e|e.to_string())?
+}
+#[cfg(test)]
+mod restore_tests{
+    use super::*;
+    #[test]
+    fn missing_restore_path_is_not_authorized(){
+        let missing=std::env::temp_dir().join(format!("sm-missing-{}.md",uuid::Uuid::new_v4()));
+        assert!(restore_path(&path_string(&missing),Some(&path_key(&missing))).is_err());
+        assert!(restore_path("relative.md",None).is_err());
+    }
+    #[test]
+    fn restore_registered_tab_preserves_encoding_and_rejects_wrong_identity(){
+        let root=std::env::temp_dir().join(format!("sm-restore-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();let root=dunce::canonicalize(root).unwrap();
+        let path=root.join("中文.md");fs::write(&path,[0xd6,0xd0,0xce,0xc4]).unwrap();
+        let state=WorkspaceState::default();
+        let mut tab=SessionTab{key:path_key(&path),path:path_string(&path),mode:"source".into(),selected_encoding:Some("gb18030".into())};
+        let file=restore_tab(&state,&tab).unwrap();
+        assert_eq!(file.content,"中文");assert_eq!(file.selected_encoding.as_deref(),Some("gb18030"));
+        assert!(state.known_roots.lock().unwrap().contains(&root));
+        tab.key="wrong".into();assert!(restore_tab(&state,&tab).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

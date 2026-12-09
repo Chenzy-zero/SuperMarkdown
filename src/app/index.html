@@ -73,6 +73,7 @@
         <div id="pane-divider" role="separator" aria-label="调整左右正文宽度" aria-orientation="vertical" aria-controls="left-pane right-pane" tabindex="0" title="拖动调整左右宽度，双击恢复等宽"></div>
         <section id="right-pane" class="editor-pane" hidden><div class="pane-heading"><span id="right-pane-name">右侧</span><button id="close-right-pane" aria-label="关闭分屏">×</button></div><div class="pane-content"><div id="right-empty">右键选择文件，在右侧打开。</div><div id="right-rich" hidden></div><div id="right-source" aria-label="右侧文本" hidden></div></div></section>
       </div>
+      <div id="session-startup-notice" role="status" hidden><pre id="session-startup-details"></pre><button id="session-startup-dismiss" type="button">关闭提示</button></div>
       <footer><span id="status" role="status">正在载入本地编辑器…</span><button id="encoding-button" title="切换保存或读取编码" disabled>UTF-8</button><span id="word-count" title="按源文统计，包含空格和换行；Windows 换行计一个字符。"></span></footer>
     </main>
   </div>
@@ -91,6 +92,7 @@
   </dialog>
   <dialog id="file-conflict" aria-labelledby="conflict-title"><h3 id="conflict-title">磁盘文件已变化</h3><p id="conflict-message"></p><div class="dialog-actions"><button id="conflict-cancel">取消</button><button id="conflict-reload">重新载入</button><button id="conflict-save-as">另存为</button></div></dialog>
   <dialog id="recovery-dialog" aria-labelledby="recovery-title"><h3 id="recovery-title">恢复未保存内容</h3><p id="recovery-message"></p><div class="dialog-actions"><button id="recovery-discard">放弃草稿</button><button id="recovery-restore" autofocus>恢复</button></div></dialog>
+  <dialog id="session-startup-dialog" aria-labelledby="session-startup-title"><h3 id="session-startup-title">正在恢复上次会话</h3><p id="session-startup-progress" role="status">正在读取会话记录…</p></dialog>
   <dialog id="recent-dialog" aria-labelledby="recent-title"><h3 id="recent-title">最近文件与工作区</h3><p id="recent-note" role="status" aria-live="polite"></p><div id="recent-list"></div><div class="dialog-actions"><button id="recent-clear" type="button">清空最近记录</button><button id="recent-close" type="button">返回编辑</button></div></dialog>
 </body>
 </html>

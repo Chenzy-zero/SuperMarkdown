@@ -19,6 +19,8 @@ if (!window.workspaceFiles && typeof invoke === "function") {
     recentClear: () => call("recent_clear"),
     recentOpen: request => call("recent_open", {request}),
     sessionLoad: () => call("session_load"),
+    sessionOpenTab: key => call("session_open_tab", {key}),
+    sessionOpenFolder: () => call("session_open_folder"),
     sessionSave: request => call("session_save", {request}),
     readExportImage: request => call("read_export_image", { request }),
     preferences: value => call("preferences", { value }),

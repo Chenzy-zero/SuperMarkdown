@@ -272,7 +272,8 @@ fn read_preferences(app: &AppHandle) -> Result<Value, String> {
 }
 
 fn normalize_preferences(value: &Value) -> Value {
-    let mut result = json!({ "theme": "light", "sidebar": "files", "readingZoom": 100 });
+    let mut result = json!({ "theme": "light", "sidebar": "files", "readingZoom": 100, "startupSession": "blank" });
+    if value.get("startupSession").and_then(Value::as_str) == Some("restore") { result["startupSession"] = json!("restore"); }
     if let Some(theme) = value.get("theme").and_then(Value::as_str) {
         if ["light", "dark", "cream", "gray"].contains(&theme) {
             result["theme"] = json!(theme);
@@ -1102,7 +1103,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             html_export::export_html, html_export::read_export_image,
             session::recent_list, session::recent_record, session::recent_remove, session::recent_clear, session::recent_open,
-            session::session_load, session::session_save,
+            session::session_load, session::session_save, session::session_open_tab, session::session_open_folder,
             startup, preferences, choose_folder, open_file, parent_folder, active_folder,
             take_open_files, open_default_apps, save_as, save, reload_encoding, inspect,
             list, read, create_markdown, entry_action, file_action, describe_link,

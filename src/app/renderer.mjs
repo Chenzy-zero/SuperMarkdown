@@ -1,7 +1,7 @@
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
 import { bindRecentHistory } from './recent-history.mjs';
-import { captureSession } from './session-snapshot.mjs';
+import { captureSession, restoreNamedSession, planRestoredLayout } from './session-snapshot.mjs';
 import { bindEncodingMenu } from './encoding-menu.mjs';
 import { bindComparison } from './comparison.mjs';
 import { bindFindPanel } from './find-panel.mjs';
@@ -67,6 +67,7 @@ let recoveryReady = !startup.drafts.length && !startup.recoveryError;
 let recoveryTimer = null, lastRecovery = null, recoveryFailure = startup.recoveryError || '';
 let scanning = false;
 let incomingReady = false, incomingBusy = false, incomingScheduled = false;
+let startupFinishing = false;
 let secondary = null;
 let activePane = 'left';
 let layout = 'single';
@@ -129,7 +130,7 @@ const folderFollower = new ActiveFolderFollower({
 });
 
 function focusPane(side) {
-  if (side === activePane) { folderFollower.follow(true); return; }
+  if (side === activePane) { if(incomingReady) folderFollower.follow(true); return; }
   if (activePane === 'right') secondary?.capture(); else capture();
   activePane = side;
   focusedDoc()?.history.closeGroup();
@@ -820,7 +821,7 @@ async function importDroppedImages(entries, context) {
 }
 
 async function scanExternalFiles(prompt = false) {
-  if (scanning || composing || document.querySelector('dialog[open]')) return;
+  if (!incomingReady || scanning || composing || document.querySelector('dialog[open]')) return;
   scanning = true; capture(); secondary?.capture();
   try {
     for (const item of documents.filter(entry => entry.file && !entry.saving)) {
@@ -1085,7 +1086,7 @@ function capture() {
 }
 
 function updateUI() {
-  folderFollower.follow();
+  if(incomingReady) folderFollower.follow();
   workbench?.update(); encodingMenu?.update(); comparison?.update(); findPanel?.refresh();
   source.codeEditor.setContext(doc()).catch(showError);
   const active = focusedDoc();
@@ -1239,7 +1240,7 @@ function selectDocument(index, { forceLeft = false } = {}) {
     else { mode = 'visual'; doc().mode = 'visual'; }
   }
   render();
-  folderFollower.follow(true);
+  if(incomingReady) folderFollower.follow(true);
 }
 
 function undo() { if (activePane === 'right') secondary?.undoRedo('undo'); else if (doc()) { capture(); doc().history.undo(); render(); } }
@@ -1300,8 +1301,14 @@ $('conflict-cancel').onclick = () => finishConflict('cancel');
 $('conflict-reload').onclick = () => finishConflict('reload');
 $('conflict-save-as').onclick = () => finishConflict('save-as');
 $('file-conflict').addEventListener('cancel', event => { event.preventDefault(); finishConflict('cancel'); });
-$('recovery-restore').onclick = () => { $('recovery-dialog').close(); restoreDrafts(startup.drafts); };
-$('recovery-discard').onclick = () => { $('recovery-dialog').close(); recoveryReady = true; flushRecovery().catch(showError); };
+$('recovery-restore').onclick = () => {
+  $('recovery-dialog').close(); restoreDrafts(startup.drafts); finishStartup().catch(showError);
+};
+$('recovery-discard').onclick = async () => {
+  $('recovery-dialog').close(); recoveryReady = true;
+  try { await flushRecovery(); } catch(error) { showError(error); }
+  finally { await finishStartup(); }
+};
 $('recovery-dialog').addEventListener('cancel', event => event.preventDefault());
 $('examples-section').hidden = !startup.verify;
 window.workspaceFiles.onFilesPending(receiveOpenFiles);
@@ -1312,9 +1319,73 @@ $('default-markdown').onclick = async () => {
     $('status').textContent = '请在 Windows 默认应用中搜索 .md，选择 SuperMarkdown，并确认为默认打开方式。';
   } catch (error) { showError(error); }
 };
+
+async function finishStartup() {
+  if(incomingReady||startupFinishing)return;
+  startupFinishing=true;
+  const warnings=[];
+  const progress=$('session-startup-dialog');
+  try{
+    if(startup.recoveryError) warnings.push(startup.recoveryError+'；本次跳过自动会话恢复。');
+    else if(!startup.verify&&startup.preferences?.startupSession==='restore'&&typeof window.workspaceFiles.sessionOpenTab==='function'){
+      progress.showModal();
+      const snapshot=unwrap(await window.workspaceFiles.sessionLoad());
+      if(snapshot){
+        capture();secondary?.capture();
+        const existing=new Map(documents.map(item=>[item.key,item]));
+        const restored=await restoreNamedSession({
+          snapshot,existing,
+          open:key=>window.workspaceFiles.sessionOpenTab(key).then(unwrap),
+          make:(file,tab)=>{
+            const item=createDocument(file.name,file.content,file.kind,file.key,file);
+            item.mode=file.kind==='text'?'text':tab.mode==='source'?'source':'visual';
+            return item;
+          },
+          progress:(done,total)=>{$('session-startup-progress').textContent='正在恢复标签 '+done+' / '+total+'…';},
+        });
+        warnings.push(...restored.warnings);
+        // No reads or edits to existing recovered draft buffers.
+        documents.splice(0,documents.length,...restored.documents);
+        const plan=planRestoredLayout(snapshot,documents);
+        activeIndex=documents.findIndex(item=>item.key===plan.leftKey);
+        activePane='left';mode=doc()?.mode||'visual';layout=plan.layout;
+        if(layout==='sync'&&doc()){mode='visual';doc().mode='visual';}
+        $('layout-mode').value=layout;$('editors').dataset.layout=layout;
+        secondary.bind(plan.rightKey,plan.rightMode);
+        activePane=plan.activePane;
+        render({focus:false});
+        if(snapshot.folder){
+          try{
+            const folder=unwrap(await window.workspaceFiles.sessionOpenFolder());
+            if(folder)applyFolder(folder,{reveal:false});
+          }catch(error){warnings.push('工作文件夹：'+error.message);}
+        }
+        // Preserve the explicitly saved browsing folder until the next
+        // real document/pane switch; invalidate any previous async follower.
+        if(rootFolder)folderFollower.browse();
+      }
+    }
+  }catch(error){warnings.push('会话恢复失败：'+error.message);}
+  finally{
+    if(progress.open)progress.close();
+    startupFinishing=false;incomingReady=true;
+    if(!rootFolder)await folderFollower.follow(true);
+    try{await drainOpenFiles();}catch(error){warnings.push(error.message);}
+    if(warnings.length){
+      const notice=$('session-startup-notice');
+      $('session-startup-details').textContent=warnings.join('\n');
+      notice.hidden=false;
+    }
+    resolveReady();
+  }
+}
+$('session-startup-dialog').addEventListener('cancel',event=>event.preventDefault());
+$('session-startup-dismiss').onclick=()=>{$('session-startup-notice').hidden=true;};
+
 let sessionCloseFailure = null;
 async function saveClosingSession() {
   await recentHistory?.flush();
+  await workbench?.flushPreferences?.().catch(showError);
   if (startup.verify || typeof window.workspaceFiles.sessionSave !== 'function') return;
   const request = captureSession({documents, folder: rootFolder?.path, left: doc()?.key,
     right: secondary?.key, rightMode: secondary?.mode, layout, activePane});
@@ -1329,7 +1400,7 @@ async function saveClosingSession() {
   }
 }
 window.workspaceFiles.onCloseRequested(async () => {
-  if (document.querySelector('dialog[open]') || closingTabs) return;
+  if (!incomingReady || startupFinishing || document.querySelector('dialog[open]') || closingTabs) return;
   try {
     if (await closeDocuments(documents.map(item => item.key), {beforeRemove: saveClosingSession})) { await flushRecovery(); unwrap(await window.workspaceFiles.approveClose()); }
   } catch (error) { showError(error); }
@@ -1579,14 +1650,14 @@ engine = new Vditor('rich', {
       onReady: (root, viewEngine) => bindEditorControls(root, viewEngine, () => secondary.document, 'right'),
     });
     secondary.ready.then(async () => {
-      incomingReady = true;
       if (startup.drafts.length) {
         $('recovery-message').textContent = `上次留下了 ${startup.drafts.length} 篇未保存的文档，是否恢复？`;
         $('recovery-dialog').showModal();
-      } else if (startup.recoveryError) showError(new Error(startup.recoveryError));
-      await drainOpenFiles();
-      resolveReady();
-    });
+        // The window is ready for the draft decision, but incoming file
+        // processing and session restoration remain gated.
+        resolveReady();
+      } else await finishStartup();
+    }).catch(showError);
   },
 });
 
