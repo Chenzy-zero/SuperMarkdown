@@ -1,6 +1,6 @@
 {
   "name": "supermarkdown",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "面向 Windows 的 Markdown 可视编辑器",
   "main": "src/app/main.cjs",
@@ -27,6 +27,7 @@
     "test:documents": "node tools/check-document-tools.cjs",
     "dev:tauri": "node tools/prepare-tauri-frontend.cjs && npx --yes @tauri-apps/cli@2.12.6 dev",
     "build:tauri": "node tools/prepare-tauri-frontend.cjs && npx --yes @tauri-apps/cli@2.12.6 build --bundles nsis",
+    "build:tauri:offline": "node tools/prepare-tauri-frontend.cjs && npx --yes @tauri-apps/cli@2.12.6 build --bundles nsis --config src-tauri/tauri.offline.conf.json",
     "start:electron-legacy": "node tools/run-prototype.cjs"
   },
   "dependencies": {
