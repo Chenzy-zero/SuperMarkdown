@@ -1,6 +1,6 @@
 # SuperMarkdown
 
-面向 Windows 的 Markdown 可视编辑器。应用源码位于 `src/app/`，目前正式发布版本为 **0.6.0（Tauri 2 / Windows x64）**。
+面向 Windows 的 Markdown 可视编辑器。应用源码位于 `src/app/`，正式发行线为 **Tauri 2 / Windows x64**，版本和下载见 [GitHub Releases](https://github.com/Chenzy-zero/SuperMarkdown/releases)。
 
 当前已完成新建、打开、编辑、保存、另存为、关闭保护及未保存草稿恢复的文件操作闭环，并逐步实现了本地图片资源、查找替换与无损编辑保护。更完整的 Markdown 表格键盘操作、复杂选区和 Windows 输入法兼容性仍需实机验收。
 
@@ -121,7 +121,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo check --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-`pnpm dev:tauri` 和 `pnpm build:tauri` 使用固定版本 `@tauri-apps/cli@2.12.6`，Rust 依赖由 `src-tauri/Cargo.lock` 锁定。正式版依赖系统 WebView2 Runtime；公司内网或离线终端应提前将 Runtime 纳入系统镜像或软件分发流程。
+`pnpm dev:tauri` 和 `pnpm build:tauri` 使用固定版本 `@tauri-apps/cli@2.12.6`，Rust 依赖由 `src-tauri/Cargo.lock` 锁定。标准版缺失 WebView2 时联网安装；自 1.0.1 起提供完整离线安装包。
 
 ### 历史 Electron 回归工具
 
@@ -185,6 +185,11 @@ Tauri 2 位于 `src-tauri/`，自 v0.5.0 起是唯一正式发行线。Electron 
 - **文件操作引用风险提示**：重命名、移动、移入回收站前显示限量工作区反向引用；发现风险或无法完成检查时需显式确认。不会自动修改其他文档链接。
 
 
-## 1.0.0 发布候选
+## 1.0.0 发布记录
 
-当前发布分支整合文件生命周期、PDF 打印及会话恢复。版本配置已统一为 1.0.0；只有整合构建、人工验收及正式 Release 完成后才视为正式版。范围、限制和测试见 [1.0.0 发布门禁](docs/releases/1.0.0.md)。现有 v0.6.0 正式 Release 不受影响。
+1.0.0 已正式发布，整合文件生命周期、PDF 打印及会话恢复；Windows 综合人工验收仍待完成。范围、限制和测试见 [1.0.0 发布门禁](docs/releases/1.0.0.md)。现有 v0.6.0 正式 Release 不受影响。
+
+
+## Windows 离线安装包（1.0.1 起）
+
+发布提供标准轻量版与 `*-windows-x64-offline-setup.exe` 两种安装包。离线版使用内嵌 WebView2 Evergreen 离线安装程序，同一应用版本、标识和数据目录；缺少运行时时无需联网下载安装。构建环境仍需联网获取依赖。单独构建：`pnpm build:tauri:offline`；本地分别构建两包及校验文件：先 `node tools/prepare-tauri-frontend.cjs`，再 `pwsh -File tools/build-tauri-installers.ps1`（须使用干净输出目录）。目标 Windows 断网实测、权限及运行时更新边界见 [离线安装验收](docs/releases/1.0.1.md)。

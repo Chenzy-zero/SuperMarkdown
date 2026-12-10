@@ -44,7 +44,7 @@ Tauri 使用单独的 `dist-tauri/frontend`，避免打包后的 index.html 引�
 
 ## Windows WebView2 运行环境
 
-正式版安装包使用系统 WebView2 Runtime，不包含固定运行时。目标设备必须具备可用的 WebView2 Runtime；内网或离线终端应提前纳入系统镜像或软件分发流程。
+标准轻量安装包使用系统 WebView2 Runtime，缺失时联网下载。1.0.1 起额外构建内嵌 WebView2 Evergreen 离线安装程序的完整离线包；两个包均不使用 Fixed Runtime。详见 docs/releases/1.0.1.md。
 
 ## Windows 环境
 
