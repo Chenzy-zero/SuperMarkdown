@@ -17,6 +17,7 @@
 - [0.4.0 文档统计、编码与差异对比](docs/releases/0.4.0.md)
 - [0.5.0 Tauri 2 Windows x64 正式版](https://github.com/Chenzy-zero/SuperMarkdown/releases/tag/v0.5.0)
 - [0.6.0 Tauri 2 Windows x64 正式版](https://github.com/Chenzy-zero/SuperMarkdown/releases/tag/v0.6.0)
+- [1.0.2 图片及 Mermaid 兼容性更新](docs/releases/1.0.2.md)
 - [文件保存与恢复说明](docs/saving-and-recovery.md)
 - 历史 `v0.1.0` 是不支持正文保存的验证版本；升级前请先复制保留旧窗口中的内容。
 
@@ -39,7 +40,7 @@ Windows 要求通过系统界面确认默认应用，安装程序不能绕过已
 | 切换可视编辑与源码 | 顶部模式按钮或 Ctrl+Shift+M |
 | 撤销 / 重做 | Ctrl+Z / Ctrl+Y，Ctrl+Shift+Z 也可重做 |
 
-Markdown 默认可视编辑，TXT、代码和其他文本原样显示。
+Markdown 默认可视编辑，TXT、代码和其他文本原样显示。1.0.2 起支持授权工作文件夹内的普通相对路径 PNG、JPEG、GIF、WebP 图片、Mermaid 离线图表预览与 HTML/PDF 导出，以及本地 LaTeX 公式预览。公式导出仍以源码显示。
 
 **文件重命名（#17 第一阶段）**：Windows Tauri 文件目录右键“重命名…”，支持无托管图片资源的普通文本文件在同目录重命名；已打开文档须处于已保存且磁盘未变化状态，标签页和历史保留；保留扩展名与原字节，不覆盖目标，不自动改写其他文档链接。详情见 [文件生命周期决策](docs/adr/0003-file-lifecycle.md)。目录右键支持打开、在右侧打开、新建 Markdown、复制路径、在文件夹中显示和刷新；也可在子目录直接创建 `.md` 文件。
 
