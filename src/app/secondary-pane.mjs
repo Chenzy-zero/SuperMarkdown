@@ -23,7 +23,7 @@ export class SecondaryPane {
       cdn, lang: 'zh_CN', mode: 'wysiwyg', height: '100%', icon: '',
       value: '', cache: { enable: false }, undoDelay: 200, link: { isOpen: false },
       toolbar: ['headings', 'bold', 'italic', 'strike', '|', 'list', 'ordered-list', 'check', '|', 'quote', 'line', 'inline-code', 'code', 'link', 'table'],
-      preview: { mode: 'editor', hljs: { enable: false }, actions: [], markdown: { codeBlockPreview: false, mathBlockPreview: false, inlineMath: false, autoSpace: false, fixTermTypo: false } },
+      preview: { mode: 'editor', hljs: { enable: false }, actions: [], markdown: { codeBlockPreview: false, mathBlockPreview: true, inlineMath: true, autoSpace: false, fixTermTypo: false } },
       input: () => {
         if (this.loading || this.composing || this.mode !== 'visual' || !this.document) return;
         this.richDirty = true; this.capture();

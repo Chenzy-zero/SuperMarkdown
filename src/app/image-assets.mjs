@@ -24,6 +24,14 @@ export function insertImageReferences(text, caret, relativePaths, lineEnding = '
 const ASSET_PATH = /^(?:\.\/)?[^\/\\?#]+\.assets\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:png|jpg|gif|webp)$/i;
 const SAFE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const scheduled = new WeakMap();
+export function isLocalImagePath(value) {
+  if (typeof value !== 'string' || value.length > 2048) return false;
+  try {
+    const path = decodeURIComponent(value);
+    return !!path && !path.startsWith('/') && !/[\\:\x00-\x1f?#]/.test(path)
+      && /\.(?:png|jpe?g|gif|webp)$/i.test(path);
+  } catch { return false; }
+}
 
 export function isManagedAssetPath(value) {
   return typeof value === 'string' && value.length < 700 && ASSET_PATH.test(value);
@@ -63,22 +71,26 @@ export function insertImageReference(text, caret, relativePath, lineEnding = '\n
 
 // This never changes Markdown or the editor history. It only gives WebView2 a
 // safe in-memory URL for an image that was explicitly stored under this file.
-export async function hydrateManagedImages(root, documentKey, load, onError = () => {}, isCurrent = () => true) {
+export async function hydrateManagedImages(root, documentKey, load, onError = () => {}, isCurrent = () => true, readLocal = null) {
   if (!root || !documentKey || typeof load !== 'function') return;
   const tasks = [];
   for (const image of [...root.querySelectorAll('img')].slice(0, 128)) {
     const path = image.getAttribute('src') || image.getAttribute('data-src');
-    if (!isManagedAssetPath(path)) continue;
+    const managed = isManagedAssetPath(path);
+    if (!managed && (!readLocal || !isLocalImagePath(path))) continue;
     const identity = documentKey + ':' + path;
     if (image.dataset.supermarkdownAsset === identity || scheduled.get(image) === identity) continue;
     scheduled.set(image, identity);
     tasks.push((async () => {
       try {
-        const asset = await load({ documentKey, relativePath: path });
+        const asset = await (managed && !readLocal ? load : readLocal)({ documentKey, relativePath: path });
         if (asset?.error) throw new Error(asset.error);
         if (!image.isConnected || !root.contains(image) || !isCurrent()
           || image.getAttribute('src') !== path || scheduled.get(image) !== identity) return;
-        image.src = toImageDataUrl(asset);
+        const url = toImageDataUrl(asset);
+        // CSS replacement preserves the original src through Lute serialization.
+        if (image.style) image.style.content = 'url(\"' + url + '\")';
+        else image.src = url;
         image.dataset.supermarkdownAsset = identity;
       } catch (error) {
         onError(error);
