@@ -23,7 +23,13 @@ fn redirected(info: &fs::Metadata) -> bool {
     info.file_type().is_symlink()
 }
 
+#[cfg(test)]
 fn image_path(base: &Path, relative: &str) -> Result<PathBuf, String> {
+    scoped_image_path(base, base, relative)
+}
+
+fn scoped_image_path(base: &Path, root: &Path, relative: &str) -> Result<PathBuf, String> {
+    if !base.starts_with(root) { return Err("图片目录不在授权范围内。".into()); }
     let decoded = percent_encoding::percent_decode_str(relative).decode_utf8().map_err(|_| "图片路径编码无效。")?;
     if decoded.is_empty() || decoded.chars().any(|ch| ch.is_control() || ['\\', ':', '?', '#'].contains(&ch)) { return Err("仅允许文档目录内的相对图片路径。".into()); }
     let mut path = base.to_path_buf();
@@ -34,11 +40,12 @@ fn image_path(base: &Path, relative: &str) -> Result<PathBuf, String> {
                 if redirected(&fs::symlink_metadata(&path).map_err(|e| e.to_string())?) { return Err("不能导出符号链接图片。".into()); }
             }
             Component::CurDir => (),
+            Component::ParentDir if path != root => { path.pop(); },
             _ => return Err("图片不能越过文档目录。".into()),
         }
     }
     let canonical = dunce::canonicalize(&path).map_err(|e| e.to_string())?;
-    if !canonical.starts_with(base) { return Err("图片不能越过文档目录。".into()); }
+    if !canonical.starts_with(root) { return Err("图片不能越过文档目录。".into()); }
     Ok(canonical)
 }
 
@@ -52,7 +59,8 @@ fn read_export_image_bytes(state: &WorkspaceState, request: ImageRequest) -> Res
         .get(&request.document_key).cloned().ok_or("请先打开 Markdown 文档。")?;
     if !opened.path.extension().and_then(|s| s.to_str()).map(|s| ["md", "markdown", "mdown", "mkd"].contains(&s.to_ascii_lowercase().as_str())).unwrap_or(false)
         || dunce::canonicalize(&opened.path).map_err(|e| e.to_string())? != opened.path { return Err("文档身份无效。".into()); }
-    let path = image_path(opened.path.parent().ok_or("文档目录无效。")?, &request.relative_path)?;
+    let root = dunce::canonicalize(&opened.root).map_err(|e| e.to_string())?;
+    let path = scoped_image_path(opened.path.parent().ok_or("文档目录无效。")?, &root, &request.relative_path)?;
     let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
     if !metadata.is_file() || redirected(&metadata) || metadata.len() > image_assets::MAX_IMAGE_BYTES as u64 { return Err("图片超限或类型无效。".into()); }
     let mut bytes = Vec::new();
@@ -149,6 +157,9 @@ mod tests {
         fs::write(root.join("中文 图片.png"), b"image").unwrap();
         let root = dunce::canonicalize(root).unwrap();
         assert!(image_path(&root, "%E4%B8%AD%E6%96%87%20%E5%9B%BE%E7%89%87.png").is_ok());
+        let nested = root.join("nested"); fs::create_dir(&nested).unwrap();
+        assert!(scoped_image_path(&nested, &root, "../中文%20图片.png").is_ok());
+        assert!(scoped_image_path(&nested, &root, "../../secret.png").is_err());
         for path in ["../secret.png", "%2e%2e/secret.png", "https://a/x.png", "C:/a.png", "/tmp/a.png", "data:image/png;base64,abc"] { assert!(image_path(&root, path).is_err(), "{path}"); }
         #[cfg(unix)] { std::os::unix::fs::symlink(root.join("中文 图片.png"), root.join("link.png")).unwrap(); assert!(image_path(&root, "link.png").is_err()); }
         fs::remove_dir_all(root).unwrap();

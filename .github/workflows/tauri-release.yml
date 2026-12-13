@@ -7,7 +7,7 @@ on:
     branches:
       - main
     paths:
-      - ".github/release-1.0.1"
+      - ".github/release-1.0.2"
   workflow_dispatch:
 
 concurrency:
@@ -30,9 +30,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REF -eq 'refs/heads/main') {
-            if (-not (Test-Path -LiteralPath '.github/release-1.0.1')) { throw "Missing explicit 1.0.1 release authorization marker." }
-            if ((Get-Content -LiteralPath '.github/release-1.0.1' -Raw).Trim() -ne 'v1.0.1') { throw "Invalid release marker." }
-            $tag = 'v1.0.1'
+            if (-not (Test-Path -LiteralPath '.github/release-1.0.2')) { throw "Missing explicit 1.0.2 release authorization marker." }
+            if ((Get-Content -LiteralPath '.github/release-1.0.2' -Raw).Trim() -ne 'v1.0.2') { throw "Invalid release marker." }
+            $tag = 'v1.0.2'
           } elseif ($env:GITHUB_REF -match '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$') {
             $tag = $env:GITHUB_REF_NAME
           } else { throw "Not a stable release ref." }
@@ -87,6 +87,12 @@ jobs:
           @"
           # SuperMarkdown v$version — Tauri 2 / Windows x64
 
+          ## 本次更新
+          - 支持既有 Markdown 的普通相对路径图片及授权工作文件夹内的共享图片，保持原始引用。
+          - 支持 Mermaid 离线图表预览与 HTML/PDF 导出，无效图表保留源码。
+          - 启用本地 LaTeX 公式预览；公式导出仍回退源码。
+          - 修复图片导出与未保存文档导出的回归测试。
+
           ## 下载选择
           - 标准轻量版：$($standard.Name) ($($standard.Length) bytes)。已安装 WebView2 的 Windows 可断网安装；缺失时需要联网下载。
           - 完整离线版：$($offline.Name) ($($offline.Length) bytes)。内嵌 WebView2 Evergreen 离线安装程序；缺失时无需联网下载运行时。
@@ -97,7 +103,7 @@ jobs:
           安装包未签名，SmartScreen 可能提示。系统策略/权限仍可能阻止安装。运行时安装在系统或用户环境，非 Fixed Runtime。
           断网 Windows 10/11 无 Runtime 实机验收尚未完成；请在目标环境验证，并定期安排 WebView2 安全更新。安装升级前备份文档和应用数据。
           完整离线包由联网 CI 构建，目标设备安装无需网络下载运行时。
-          详见 docs/releases/1.0.1.md 及 docs/tauri.md。
+          详见 docs/releases/1.0.2.md 及 docs/tauri.md。
           Build commit: $env:GITHUB_SHA
           "@ | Set-Content -Path "release-notes.md" -Encoding utf8
       - name: Publish immutable GitHub Release

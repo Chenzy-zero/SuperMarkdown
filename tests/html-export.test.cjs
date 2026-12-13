@@ -43,18 +43,20 @@ test('hostile HTML is rebuilt without active tags, handlers, styles, navigation 
 
 test('local relative images are embedded with the captured document key; missing and unsafe images become placeholders', async () => {
   const requests = [];
-  const { html, warnings } = await build('![中文](images/a.png)\n\n![越界](../secret.png)\n\n![失败](missing.png)', {
+  const { html, warnings } = await build('![中文](images/a.png)\n\n![越界](../../secret.png)\n\n![shared](../images/shared.png)\n\n![失败](missing.png)', {
     documentKey: 'snapshot-A', readImage: async request => {
       requests.push(request);
       if (request.relativePath === 'missing.png') throw new Error('missing');
+      if (request.relativePath === '../../secret.png') throw new Error('outside authorized workspace');
       return { mime: 'image/png', bytes: [137,80,78,71,13,10,26,10] };
     },
   });
   const document = new JSDOM(html).window.document;
-  assert.equal(document.querySelectorAll('img').length, 1);
+  assert.equal(document.querySelectorAll('img').length, 2);
   assert.match(document.querySelector('img').src, /^data:image\/png;base64,/);
   assert.ok(requests.every(request => request.documentKey === 'snapshot-A'));
-  assert.equal(requests.length, 2);
+  assert.deepEqual(requests.map(request => request.relativePath).sort(),
+    ['../../secret.png', '../images/shared.png', 'images/a.png', 'missing.png'].sort());
   assert.ok(warnings.length);
   assert.match(document.body.textContent, /图片未导出/);
 });
@@ -81,7 +83,8 @@ test('export snapshots unsaved source without altering history, baseline or iden
     const before = JSON.stringify(original), requests = [], errors = [], status = {};
     let active = original, finish;
     const paused = new Promise(resolve => { finish = resolve; });
-    const context = { focusedDoc: () => active, activePane: 'left', mode: 'source', composing: false, secondary: null,
+    const renderMermaid = async () => 'data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C%2Fsvg%3E';
+    const context = { renderMermaid, focusedDoc: () => active, activePane: 'left', mode: 'source', composing: false, secondary: null,
       source: { value: '# 未保存\n正文' }, engine: { vditor: { lute: { Md2HTML: value => value } } },
       window: { workspaceFiles: { readExportImage() {}, exportHtml: async request => { requests.push(request); if (outcome === 'failure') throw new Error('disk denied'); return outcome === 'cancel' ? null : '/chosen/中文.html'; } } },
       buildStandaloneHtml: async snapshot => { requests.push(snapshot); await paused; return { html: '<html>original snapshot</html>', warnings: [] }; },
@@ -91,6 +94,7 @@ test('export snapshots unsaved source without altering history, baseline or iden
     active = { ...original, name: 'B.md', file: { key: 'B' } }; finish(); await exporting;
     assert.equal(JSON.stringify(original), before, outcome);
     assert.equal(requests[0].documentKey, 'A');
+    assert.equal(requests[0].renderDiagram, renderMermaid);
     assert.equal(requests[0].markdown, '# 未保存\r\n正文');
     assert.equal(requests[1].name, '中文.md');
     assert.equal(errors.length, outcome === 'failure' ? 1 : 0);
@@ -109,4 +113,20 @@ test('internal links retain unique safe target IDs and remove missing or malform
   assert.equal(document.querySelectorAll('[id="valid-id"]').length, 1);
   assert.equal(document.querySelectorAll('[id="bad id"]').length, 0);
   assert.ok(warnings.length > 0);
+});
+
+test('Mermaid export uses a static image and falls back to readable source on render failure', async () => {
+  const markdown = '~~~mermaid\nflowchart TD\n A-->B\n~~~';
+  const imageUrl = 'data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C%2Fsvg%3E';
+  const result = await build(markdown, { renderDiagram: async source => {
+    assert.match(source, /flowchart TD/);
+    return imageUrl;
+  } });
+  const document = new JSDOM(result.html).window.document;
+  assert.equal(document.querySelector('img').src, imageUrl);
+  assert.equal(document.querySelectorAll('script,svg').length, 0);
+  const fallback = await build(markdown, { renderDiagram: async () => { throw new Error('invalid'); } });
+  const fallbackDocument = new JSDOM(fallback.html).window.document;
+  assert.match(fallbackDocument.querySelector('pre').textContent, /flowchart TD/);
+  assert.ok(fallback.warnings.length);
 });

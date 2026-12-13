@@ -3,11 +3,11 @@ import { toImageDataUrl } from './image-assets.mjs';
 export const EXPORT_CSS = `body{font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif;color:#24292f;max-width:920px;margin:40px auto;padding:0 24px;overflow-wrap:anywhere}h1,h2{border-bottom:1px solid #ddd}table{border-collapse:collapse;display:block;overflow:auto}th,td{border:1px solid #ccc;padding:6px 12px}pre{padding:16px;background:#f6f8fa;overflow:auto;white-space:pre-wrap}code{font-family:Consolas,monospace}blockquote{border-left:4px solid #bbb;margin-left:0;padding-left:16px;color:#57606a}img{max-width:100%;height:auto}.hljs-keyword,.hljs-selector-tag{color:#cf222e}.hljs-string,.hljs-attr{color:#0a3069}.hljs-number,.hljs-literal{color:#0550ae}.hljs-comment{color:#6e7781}.export-warning{border:1px solid #d4a72c;padding:12px;background:#fff8c5}@media print{body{max-width:none;margin:0}pre,blockquote,img{break-inside:avoid}thead{display:table-header-group}}`;
 const TAGS = new Set('p h1 h2 h3 h4 h5 h6 blockquote ul ol li table thead tbody tr th td pre code strong em del s a hr br img input sup sub span div section'.split(' '));
 const LITERAL = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH', 'FORM', 'TEMPLATE']);
-export function isExportImagePath(value) {
+export function isExportImagePath(value, allowParent = false) {
   try {
     const decoded = decodeURIComponent(value);
     return Boolean(decoded) && !/[\\:\x00-\x1f?#]/.test(decoded) && !decoded.startsWith('/')
-      && decoded.split('/').every(part => part !== '..');
+      && (allowParent || decoded.split('/').every(part => part !== '..'));
   } catch { return false; }
 }
 export const safeExportLink = value => /^(?:https?:\/\/|mailto:|#)/i.test(value || '') && !/[\u0000-\u0020\u007f]/.test(value);
@@ -15,7 +15,7 @@ export const safeExportLink = value => /^(?:https?:\/\/|mailto:|#)/i.test(value 
 // Only inert template contents receive parser HTML. No untrusted node is ever
 // connected to the live document; output is rebuilt from an attribute allowlist.
 export async function buildStandaloneHtml({ markdown, title, renderMarkdown, readImage, documentKey,
-  document: dom = document, highlight = null, printOptions = null }) {
+  document: dom = document, highlight = null, printOptions = null, renderDiagram = null }) {
   const warnings = new Set(), ids = new Set();
   const template = dom.createElement('template');
   template.innerHTML = renderMarkdown(String(markdown));
@@ -28,6 +28,13 @@ export async function buildStandaloneHtml({ markdown, title, renderMarkdown, rea
     if (LITERAL.has(node.tagName) || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') {
       warnings.add('原始 HTML、脚本或嵌入内容已作为源码显示。');
       const code = dom.createElement('pre'); code.textContent = node.outerHTML; return code;
+    }
+    if (/(?:^|\s)language-mermaid\b/.test(node.className || '') && renderDiagram) {
+      try {
+        const url = await renderDiagram(node.textContent);
+        if (!url.startsWith('data:image/svg+xml;charset=utf-8,')) throw new Error('Invalid diagram');
+        const image = dom.createElement('img'); image.alt = 'Mermaid'; image.src = url; return image;
+      } catch { /* retain source on failure */ }
     }
     if (/(?:^|\s)language-(?:math|mermaid|graphviz|echarts|plantuml|flowchart)\b/.test(node.className || '')) {
       warnings.add('公式或图表以可读源码显示。');
@@ -43,7 +50,7 @@ export async function buildStandaloneHtml({ markdown, title, renderMarkdown, rea
       const src = node.getAttribute('src') || '';
       const alt = node.getAttribute('alt') || '图片';
       try {
-        if (!isExportImagePath(src) || !documentKey || !readImage || ++images > 128) throw new Error('图片数量超限或文档尚未保存');
+        if (!isExportImagePath(src, true) || !documentKey || !readImage || ++images > 128) throw new Error('图片数量超限或文档尚未保存');
         const asset = await readImage({ documentKey, relativePath: src });
         if (asset?.error) throw new Error(asset.error);
         imageBytes += asset?.bytes?.length || 0;

@@ -1,3 +1,4 @@
+import { hydrateDiagrams, renderMermaid } from './diagram-render.mjs';
 import './tauri-bridge.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
 import { collectImageReferences, formatAssetAudit } from './asset-audit.mjs';
@@ -93,20 +94,23 @@ const focusedDoc = () => activePane === 'right' ? secondary?.document : doc();
 const richRoot = () => document.querySelector('.vditor-wysiwyg > .vditor-reset');
 let imageHydrationPending = false;
 function hydrateVisibleImages() {
-  if (imageHydrationPending || typeof window.workspaceFiles?.readImageAsset !== 'function') return;
+  if (imageHydrationPending) return;
   imageHydrationPending = true;
   queueMicrotask(() => {
     imageHydrationPending = false;
     const load = request => window.workspaceFiles.readImageAsset(request);
-    if (mode === 'visual' && doc()?.file?.key) {
-      const key = doc().file.key;
+    const readLocal = window.workspaceFiles?.readExportImage;
+    if (mode === 'visual' && doc()) {
+      const key = doc().file?.key;
+      hydrateDiagrams(richRoot(), () => mode === 'visual' && doc()?.file?.key === key);
       hydrateManagedImages(richRoot(), key, load, showError,
-        () => mode === 'visual' && doc()?.file?.key === key).catch(showError);
+        () => mode === 'visual' && doc()?.file?.key === key, readLocal).catch(showError);
     }
-    if (secondary?.initialized && secondary?.mode === 'visual' && secondary.document?.file?.key) {
-      const key = secondary.document.file.key;
+    if (secondary?.initialized && secondary?.mode === 'visual' && secondary.document) {
+      const key = secondary.document.file?.key;
+      hydrateDiagrams(secondary.root, () => secondary?.mode === 'visual' && secondary?.document?.file?.key === key);
       hydrateManagedImages(secondary.root, key, load, showError,
-        () => secondary?.mode === 'visual' && secondary?.document?.file?.key === key).catch(showError);
+        () => secondary?.mode === 'visual' && secondary?.document?.file?.key === key, readLocal).catch(showError);
     }
   });
 }
@@ -1671,7 +1675,7 @@ async function exportCurrentHtml(intent = 'html') {
     const snapshot = { markdown, title: item.name, documentKey: item.file?.key };
     const build = printOptions => buildStandaloneHtml({ ...snapshot,
       renderMarkdown: text => engine.vditor.lute.Md2HTML(text),
-      readImage: request => window.workspaceFiles.readExportImage(request), highlight: window.hljs, printOptions,
+      readImage: request => window.workspaceFiles.readExportImage(request), highlight: window.hljs, printOptions, renderDiagram: renderMermaid,
     });
     if (intent !== 'html') {
       const exported = await build({paper:'A4',margin:'normal'});
@@ -1935,7 +1939,7 @@ engine = new Vditor('rich', {
   toolbar: ['headings', 'bold', 'italic', 'strike', '|', 'list', 'ordered-list', 'check', '|', 'quote', 'line', 'inline-code', 'code', 'link', 'table'],
   preview: {
     mode: 'editor', hljs: { enable: false }, actions: [],
-    markdown: { codeBlockPreview: false, mathBlockPreview: false, inlineMath: false, autoSpace: false, fixTermTypo: false },
+    markdown: { codeBlockPreview: false, mathBlockPreview: true, inlineMath: true, autoSpace: false, fixTermTypo: false },
   },
   input: () => { if (!loading && !composing && mode === 'visual') { richDirty = true; capture(); updateUI(); } },
   after: () => {
