@@ -51,7 +51,7 @@ export function bindPrintPreview({dialog,frame,paper,margin,title,note,confirm,c
       if(current.intent==='pdf'&&exportPdf){
         note.textContent='正在生成 PDF，请勿关闭应用…';
         const options={paper:paper.value,margin:margin.value};
-        const target=await exportPdf({name:current.title,html:withPrintOptions(current.html,options,dom),...options});
+        const target=await exportPdf({name:current.title,documentKey:current.documentKey,html:withPrintOptions(current.html,options,dom),...options});
         if(session===current&&dialog.open&&String(generation)===token) note.textContent=target?'已导出 PDF：'+target:'已取消 PDF 导出。';
       }else{
         const view=frame.contentWindow;
@@ -62,9 +62,9 @@ export function bindPrintPreview({dialog,frame,paper,margin,title,note,confirm,c
     }catch(error){if(session===current&&dialog.open)note.textContent='导出失败：'+(error.message||String(error));onError(error);}
     finally{printing=false;close.disabled=paper.disabled=margin.disabled=false;confirm.disabled=session!==current||!dialog.open||String(generation)!==token||readyGeneration!==token;}
   };
-  return {open({html,warnings=[],title:documentTitle,intent}){
+  return {open({html,warnings=[],title:documentTitle,documentKey,intent}){
     if(session||dialog.open)throw new Error('请先关闭已有打印预览。');
-    session={html,intent,title:documentTitle,message:(intent==='pdf'&&exportPdf?'选择保存位置后直接生成 PDF，不覆盖已有文件。':intent==='pdf'?'在打印对话框选择 PDF 打印机。':'在打印对话框选择打印机。')+(warnings.length?' '+warnings.join(' '):'')};
+    session={html,intent,documentKey,title:documentTitle,message:(intent==='pdf'&&exportPdf?'选择保存位置后生成 PDF，可替换同名文件。':intent==='pdf'?'在打印对话框选择 PDF 打印机。':'在打印对话框选择打印机。')+(warnings.length?' '+warnings.join(' '):'')};
     confirm.textContent=intent==='pdf'&&exportPdf?'保存 PDF…':'打开打印对话框';
     paper.value='A4';margin.value='normal';title.textContent=(intent==='pdf'?'PDF 导出预览 · ':'打印预览 · ')+documentTitle;
     note.textContent=session.message;dialog.showModal();

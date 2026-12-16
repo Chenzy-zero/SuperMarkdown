@@ -8,7 +8,18 @@ use crate::{WorkspaceState, image_assets, disk_revision, path_key, write_atomic}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ExportRequest { name: String, html: String }
+pub(crate) struct ExportRequest { name: String, html: String, document_key: Option<String> }
+
+// Only resolve the key captured with the export snapshot, never a renderer-supplied directory.
+pub(crate) fn export_directory(state: &WorkspaceState, key: Option<&str>) -> Option<PathBuf> {
+    let path = state.opened_files.lock().ok()?.get(key?)?.path.clone();
+    let parent = path.parent()?;
+    if parent.is_dir() && dunce::canonicalize(parent).ok()? == parent {
+        Some(parent.to_path_buf())
+    } else {
+        None
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImageRequest { document_key: String, relative_path: String }
@@ -89,10 +100,16 @@ fn write_export(state: &WorkspaceState, target: &Path, html: &str) -> Result<(),
 pub(crate) async fn export_html(app: AppHandle, state: State<'_, WorkspaceState>, request: ExportRequest) -> Result<Option<String>, String> {
     if request.html.len() > 64 * 1024 * 1024 { return Err("导出 HTML 超过 64 MiB。".into()); }
     let name = Path::new(&request.name).file_stem().and_then(|s| s.to_str()).unwrap_or("导出文档");
-    let selected = app.dialog().file().set_title("导出单文件 HTML").add_filter("HTML", &["html", "htm"]).set_file_name(format!("{name}.html")).blocking_save_file();
+    let mut dialog = app.dialog().file().set_title("导出单文件 HTML")
+        .add_filter("HTML", &["html", "htm"]).set_file_name(format!("{name}.html"));
+    if let Some(dir) = export_directory(&state, request.document_key.as_deref()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let selected = dialog.blocking_save_file();
     let Some(selected) = selected else { return Ok(None); };
     let target = selected.into_path().map_err(|e| e.to_string())?;
-    write_export(&state, &target, &request.html)?;
+    write_export(&state, &target, &request.html)
+        .map_err(|error| format!("无法导出 HTML 到 {}：{error}", target.display()))?;
     Ok(Some(target.to_string_lossy().into_owned()))
 }
 
@@ -141,6 +158,9 @@ mod tests {
         state.opened_files.lock().unwrap().insert(key.clone(), crate::OpenedFile {
             path: document, encoding: "utf-8".into(), bom: false, root: root.clone(), selected_encoding: None,
         });
+        assert_eq!(export_directory(&state, Some(&key)), Some(root.clone()));
+        assert_eq!(export_directory(&state, None), None);
+        assert_eq!(export_directory(&state, Some("unknown")), None);
         let request = || ImageRequest { document_key: key.clone(), relative_path: "image.png".into() };
         fs::write(root.join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
         assert_eq!(read_export_image_bytes(&state, request()).unwrap().mime, "image/png");

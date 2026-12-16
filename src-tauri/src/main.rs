@@ -128,6 +128,8 @@ struct OpenFileResult {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StartupResult {
+    native_start_ms: u64,
+    recovery_ms: u64,
     verify: bool,
     drafts: Vec<Value>,
     recovery_error: String,
@@ -685,7 +687,15 @@ fn resolve_link(state: &WorkspaceState, request: &LinkRequest) -> Result<LinkInf
 }
 
 #[tauri::command]
-fn startup(app: AppHandle, state: State<'_, WorkspaceState>) -> Result<StartupResult, String> {
+async fn startup(app: AppHandle) -> Result<StartupResult, String> {
+    let native_start_ms = app.state::<LaunchTime>().inner().0.elapsed().as_millis() as u64;
+    tauri::async_runtime::spawn_blocking(move || read_startup(&app, native_start_ms))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn read_startup(app: &AppHandle, native_start_ms: u64) -> Result<StartupResult, String> {
+    let started = std::time::Instant::now();
+    let state = app.state::<WorkspaceState>();
     let data_dir = app_data_dir(&app)?;
     let recovery_path = data_dir.join("drafts.json");
     let (drafts, recovery_error) = match fs::read_to_string(&recovery_path) {
@@ -729,7 +739,11 @@ fn startup(app: AppHandle, state: State<'_, WorkspaceState>) -> Result<StartupRe
             });
         add_known_root(&state, &root)?;
     }
-    Ok(StartupResult { verify: false, drafts, recovery_error, preferences: read_preferences(&app)? })
+    let preferences = read_preferences(app)?;
+    Ok(StartupResult {
+        native_start_ms, recovery_ms: started.elapsed().as_millis() as u64,
+        verify: false, drafts, recovery_error, preferences,
+    })
 }
 
 #[tauri::command]
@@ -1113,8 +1127,12 @@ fn initial_paths() -> Vec<PathBuf> {
     }).collect()
 }
 
+struct LaunchTime(std::time::Instant);
+
 fn main() {
+    let launch = LaunchTime(std::time::Instant::now());
     tauri::Builder::default()
+        .manage(launch)
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let paths = argv.into_iter().skip(1)
                 .filter(|argument| !argument.starts_with('-'))
