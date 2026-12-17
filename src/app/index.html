@@ -7,11 +7,12 @@
   <title>SuperMarkdown</title>
   <link rel="stylesheet" href="../../node_modules/vditor/dist/index.css">
   <link rel="stylesheet" href="style.css">
+  <meta name="mermaid-script" content="../../node_modules/vditor/dist/js/mermaid/mermaid.min.js">
+  <script type="module" src="tauri-bridge.mjs"></script>
   <script defer src="../../node_modules/vditor/dist/index.min.js"></script>
   <script defer src="../../node_modules/vditor/dist/js/icons/ant.js"></script>
   <script defer src="../../node_modules/vditor/dist/js/highlight.js/highlight.min.js"></script>
   <script defer src="vendor/code-editor.js"></script>
-  <script defer src="../../node_modules/vditor/dist/js/mermaid/mermaid.min.js"></script>
   <script type="module" src="renderer.mjs"></script>
 </head>
 <body>
@@ -70,7 +71,7 @@
         </div>
       </div>
       <div class="editor-area" id="editors" data-layout="single">
-        <section id="left-pane" class="editor-pane active-pane"><div class="pane-heading" hidden><span id="left-pane-name">左侧</span></div><div class="pane-content"><div id="empty-state" hidden>从左侧选择文件，或打开一个本地文件夹开始。</div><div id="rich"></div><div id="source" aria-label="Markdown 源码" hidden></div></div></section>
+        <section id="left-pane" class="editor-pane active-pane"><div class="pane-heading" hidden><span id="left-pane-name">左侧</span></div><div class="pane-content"><div id="empty-state" hidden>从左侧选择文件，或打开一个本地文件夹开始。</div><div id="rich"><p role="status" style="margin:0;padding:32px;color:var(--muted)">正在准备编辑器…</p></div><div id="source" aria-label="Markdown 源码" hidden></div></div></section>
         <div id="pane-divider" role="separator" aria-label="调整左右正文宽度" aria-orientation="vertical" aria-controls="left-pane right-pane" tabindex="0" title="拖动调整左右宽度，双击恢复等宽"></div>
         <section id="right-pane" class="editor-pane" hidden><div class="pane-heading"><span id="right-pane-name">右侧</span><button id="close-right-pane" aria-label="关闭分屏">×</button></div><div class="pane-content"><div id="right-empty">右键选择文件，在右侧打开。</div><div id="right-rich" hidden></div><div id="right-source" aria-label="右侧文本" hidden></div></div></section>
       </div>

@@ -7,7 +7,7 @@ on:
     branches:
       - main
     paths:
-      - ".github/release-1.0.2"
+      - ".github/release-1.0.3"
   workflow_dispatch:
 
 concurrency:
@@ -30,9 +30,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REF -eq 'refs/heads/main') {
-            if (-not (Test-Path -LiteralPath '.github/release-1.0.2')) { throw "Missing explicit 1.0.2 release authorization marker." }
-            if ((Get-Content -LiteralPath '.github/release-1.0.2' -Raw).Trim() -ne 'v1.0.2') { throw "Invalid release marker." }
-            $tag = 'v1.0.2'
+            if (-not (Test-Path -LiteralPath '.github/release-1.0.3')) { throw "Missing explicit 1.0.3 release authorization marker." }
+            if ((Get-Content -LiteralPath '.github/release-1.0.3' -Raw).Trim() -ne 'v1.0.3') { throw "Invalid release marker." }
+            $tag = 'v1.0.3'
           } elseif ($env:GITHUB_REF -match '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$') {
             $tag = $env:GITHUB_REF_NAME
           } else { throw "Not a stable release ref." }
@@ -75,35 +75,36 @@ jobs:
         run: pnpm test
       - name: Check Tauri backend
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml
-      - name: Build standard and offline Windows NSIS installers
+      - name: Build standard Windows NSIS installer
         shell: pwsh
-        run: ./tools/build-tauri-installers.ps1
-      - name: Generate checksum and release notes
+        run: ./tools/build-tauri-installers.ps1 -StandardOnly
+      - name: Verify checksum and generate release notes
         shell: pwsh
         run: |
           $version = $env:RELEASE_TAG -replace '^v', ''
           $standard = Get-Item -LiteralPath "release-assets/SuperMarkdown-$version-windows-x64-setup.exe"
-          $offline = Get-Item -LiteralPath "release-assets/SuperMarkdown-$version-windows-x64-offline-setup.exe"
+
+          $digest = (Get-FileHash -LiteralPath $standard.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $lines = @(Get-Content -LiteralPath 'release-assets/SHA256SUMS.txt')
+          if ($lines.Count -ne 1 -or $lines[0] -cne "$digest  $($standard.Name)") { throw "Unexpected standard installer checksum manifest." }
           @"
           # SuperMarkdown v$version — Tauri 2 / Windows x64
 
           ## 本次更新
-          - 支持既有 Markdown 的普通相对路径图片及授权工作文件夹内的共享图片，保持原始引用。
-          - 支持 Mermaid 离线图表预览与 HTML/PDF 导出，无效图表保留源码。
-          - 启用本地 LaTeX 公式预览；公式导出仍回退源码。
-          - 修复图片导出与未保存文档导出的回归测试。
 
-          ## 下载选择
-          - 标准轻量版：$($standard.Name) ($($standard.Length) bytes)。已安装 WebView2 的 Windows 可断网安装；缺失时需要联网下载。
-          - 完整离线版：$($offline.Name) ($($offline.Length) bytes)。内嵌 WebView2 Evergreen 离线安装程序；缺失时无需联网下载运行时。
-          - 两者应用版本、功能、安装标识和数据目录一致，升级可任选；SHA256SUMS.txt 含两包校验值。
+          - 在可视编辑区或分屏预览中按 Ctrl+C，复制标题、列表、引用、链接、代码和表格等富文本，方便粘贴到 Confluence。单独复制表格时同时提供制表符分列的纯文本，方便粘贴到 Excel。
+          - “文件 → 导出与打印”集中提供 HTML、PDF 和打印。导出时优先打开当前文档所在目录，未命名文档使用系统默认目录。
+          - 确认同名文件后可以覆盖。PDF 先写入临时文件并校验，发现目标已改变时停止替换。写入失败时提示路径和原因。
+          - 按需加载 Mermaid，后台读取草稿和偏好。将鼠标悬停在底部状态文字上，可查看启动各阶段的耗时估算。
 
-          ## 构建验证与限制
-          Rust、Node.js、cargo check --locked、两种 NSIS 构建及体积差异门禁均通过。
-          安装包未签名，SmartScreen 可能提示。系统策略/权限仍可能阻止安装。运行时安装在系统或用户环境，非 Fixed Runtime。
-          断网 Windows 10/11 无 Runtime 实机验收尚未完成；请在目标环境验证，并定期安排 WebView2 安全更新。安装升级前备份文档和应用数据。
-          完整离线包由联网 CI 构建，目标设备安装无需网络下载运行时。
-          详见 docs/releases/1.0.2.md 及 docs/tauri.md。
+          ## 安装与验证
+
+          本次仅发布 Windows x64 标准版。已安装 WebView2 的设备可断网安装，缺少该运行时需联网下载。安装包未签名，Windows SmartScreen 可能提示。
+
+          剪贴板样式取决于目标应用和粘贴选项。Confluence、Excel、文件占用时的覆盖提示和实际冷启动耗时仍需在目标设备上验证。
+
+          $($standard.Name) ($($standard.Length) bytes)
+          SHA256 $digest
           Build commit: $env:GITHUB_SHA
           "@ | Set-Content -Path "release-notes.md" -Encoding utf8
       - name: Publish immutable GitHub Release
@@ -115,13 +116,13 @@ jobs:
           $tag = $env:RELEASE_TAG
           $version = $tag -replace '^v', ''
           $standard = Get-Item -LiteralPath "release-assets/SuperMarkdown-$version-windows-x64-setup.exe"
-          $offline = Get-Item -LiteralPath "release-assets/SuperMarkdown-$version-windows-x64-offline-setup.exe"
+
           $checksumsFile = Get-Item -LiteralPath "release-assets/SHA256SUMS.txt"
-          $files = @($standard, $offline, $checksumsFile)
+          $files = @($standard, $checksumsFile)
           $existing = gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName
           if ($LASTEXITCODE -ne 0) { throw "Cannot check existing releases." }
           if (@($existing | ConvertFrom-Json | Where-Object { $_.tagName -eq $tag }).Count -gt 0) { throw "Release already exists; refusing to overwrite assets." }
-          gh release create $tag $standard.FullName $offline.FullName $checksumsFile.FullName --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --title "SuperMarkdown $tag · Tauri 2 (Windows x64)" --notes-file "release-notes.md"
+          gh release create $tag $standard.FullName $checksumsFile.FullName --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --title "SuperMarkdown $tag · Tauri 2 (Windows x64)" --notes-file "release-notes.md"
           if ($LASTEXITCODE -ne 0) { throw "Release creation failed; inspect existing draft before retry." }
           $release = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft,tagName,assets | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or -not $release.isDraft -or $release.tagName -ne $tag) { throw "Cannot verify draft release." }
@@ -139,8 +140,16 @@ jobs:
           }
           gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --latest
           if ($LASTEXITCODE -ne 0) { throw "Publication failed; inspect draft." }
-          $published = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft,tagName,url | ConvertFrom-Json
+          $published = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft,tagName,url,assets | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $published.isDraft -or $published.tagName -ne $tag) { throw "Publication could not be verified." }
+          if (@($published.assets).Count -ne $files.Count) { throw "Unexpected published assets." }
+          foreach ($file in $files) {
+            $asset = @($published.assets | Where-Object { $_.name -eq $file.Name -and $_.size -eq $file.Length })
+            if ($asset.Count -ne 1) { throw "Published asset mismatch for $($file.Name)." }
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($asset[0].digest -and $asset[0].digest -ne "sha256:$hash") { throw "Published digest mismatch for $($file.Name)." }
+            Write-Host "Verified $($file.Name) $($file.Length) bytes SHA256 $hash"
+          }
           $remote = git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}"
           if ($LASTEXITCODE -ne 0 -or -not $remote) { throw "Published tag not found." }
           $peeled = @($remote | Where-Object { $_ -match '\^\{\}$' })

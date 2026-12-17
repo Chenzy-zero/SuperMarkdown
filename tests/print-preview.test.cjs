@@ -48,7 +48,7 @@ async function fixture(exportPdf) {
  const api=bindPrintPreview({dialog,frame,paper,margin,title,note,confirm,close,exportPdf,onError:e=>errors.push(e.message),dom});
  return {api,dialog,frame,paper,margin,note,confirm,close,errors,handlers,dialogEvents,page};
 }
-const snapshot={html:'<!doctype html>\n<html><head><style></style></head><body><article>原始正文</article></body></html>',title:'中文.md',intent:'pdf'};
+const snapshot={documentKey:'original-file',html:'<!doctype html>\n<html><head><style></style></head><body><article>原始正文</article></body></html>',title:'中文.md',intent:'pdf'};
 test('direct export uses the preview snapshot and selected settings, serializes clicks, reports actual path',async()=>{
  let resolve,requests=[];
  const f=await fixture(req=>{requests.push(req);return new Promise(r=>{resolve=r;});});
@@ -58,6 +58,7 @@ test('direct export uses the preview snapshot and selected settings, serializes 
  assert.equal(f.confirm.disabled,true);await f.handlers.load();
  const pending=f.confirm.onclick();await f.confirm.onclick();f.close.onclick();
  assert.equal(requests.length,1);assert.equal(f.dialog.open,true);assert.equal(f.paper.disabled,true);
+ assert.equal(requests[0].documentKey, 'original-file');
  assert.equal(requests[0].paper,'Letter');assert.equal(requests[0].margin,'wide');
  assert.match(requests[0].html,/原始正文/);
  resolve('C:/test/中文.pdf');await pending;

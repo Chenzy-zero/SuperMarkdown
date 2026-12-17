@@ -1,5 +1,6 @@
 import { hydrateDiagrams, renderMermaid } from './diagram-render.mjs';
 import './tauri-bridge.mjs';
+import { bindRichCopy } from './rich-copy.mjs';
 import { buildStandaloneHtml } from './html-export.mjs';
 import { collectImageReferences, formatAssetAudit } from './asset-audit.mjs';
 import { collectWorkspaceReferences, formatWorkspaceReferences, summarizeOperationImpact, unavailableOperationImpact } from './reference-audit.mjs';
@@ -18,29 +19,28 @@ import { sample, compatibility, suggestedScale } from './samples.mjs';
 import { preserveProtectedBlocks, protectedBlocks } from './protected-blocks.mjs';
 import { preserveUnchangedTables } from './markdown-tables.mjs';
 import { visualCaretToSource, sourceCaretToVisual, renderedSelectionPrefix, visualDropCaretToSource } from './markdown-caret.mjs';
-import { runUXChecks } from './ux-checks.mjs';
-import { runWorkspaceChecks } from './workspace-checks.mjs';
 import { SecondaryPane } from './secondary-pane.mjs';
 import { bindToolbarTooltip } from './toolbar-tooltip.mjs';
-import { runLayoutChecks } from './layout-checks.mjs';
 import { bindPaneDivider } from './pane-divider.mjs';
-import { runStorageChecks } from './storage-checks.mjs';
 import { bindFileDrop } from './file-drop.mjs';
 import { hydrateManagedImages, insertImageReferences } from './image-assets.mjs';
 import { bindImagePaste, imageClipboardBytes } from './image-paste.mjs';
 import { ActiveFolderFollower } from './active-folder.mjs';
 import { applyRenamedIdentity, bindFileRename, openRenameSnapshot } from './file-rename.mjs';
-window.runPrototypeUXChecks = runUXChecks;
-window.runPrototypeWorkspaceChecks = runWorkspaceChecks;
-window.runPrototypeLayoutChecks = runLayoutChecks;
-window.runStorageChecks = () => {
+window.runPrototypeUXChecks = async (...args) => (await import('./ux-checks.mjs')).runUXChecks(...args);
+window.runPrototypeWorkspaceChecks = async (...args) => (await import('./workspace-checks.mjs')).runWorkspaceChecks(...args);
+window.runPrototypeLayoutChecks = async (...args) => (await import('./layout-checks.mjs')).runLayoutChecks(...args);
+window.runStorageChecks = async () => {
+  const { runStorageChecks } = await import('./storage-checks.mjs');
   const scope = rootFolder?.path;
   return runStorageChecks({ current: focusedDoc, documents: () => documents, isDirty, setLayout, saveDocument, closeDocuments,
     openWorkspaceFile: id => openWorkspaceFile(id, 'left', scope), flushRecovery, restoreDrafts, scanExternalFiles });
 };
 
 const $ = id => document.getElementById(id);
+performance.mark('sm-modules-ready');
 const startup = unwrap(await window.workspaceFiles.startup());
+performance.mark('sm-startup-data');
 function createDocument(name, content, kind = 'markdown', key = `demo:${name}`, file = null) {
   return {
     name, kind, key, file, mode: kind === 'markdown' ? 'visual' : 'text',
@@ -117,6 +117,21 @@ function hydrateVisibleImages() {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let resolveReady;
 window.prototypeReady = new Promise(resolve => { resolveReady = resolve; });
+window.prototypeReady.then(() => {
+  const ready = performance.now();
+  const ipc = performance.getEntriesByName('sm-ipc-start')[0]?.startTime;
+  const elapsed = startup.nativeStartMs + ready - ipc;
+  const paint = performance.getEntriesByName('first-contentful-paint')[0]?.startTime;
+  const metrics = [
+    ['进程到启动请求', startup.nativeStartMs],
+    ['草稿和偏好读取', startup.recoveryMs],
+    ['页面首屏', paint],
+    ['页面到可交互', ready],
+    ['进程到可交互（估算）', elapsed],
+  ];
+  $('status').title = metrics.filter(([, ms]) => Number.isFinite(ms))
+    .map(([label, ms]) => label + ' ' + Math.round(ms) + ' ms').join(' · ');
+});
 
 function unwrap(result) {
   if (result?.error) throw Object.assign(new Error(result.error), { code: result.code });
@@ -1679,11 +1694,11 @@ async function exportCurrentHtml(intent = 'html') {
     });
     if (intent !== 'html') {
       const exported = await build({paper:'A4',margin:'normal'});
-      printPreview.open({ ...exported, title: snapshot.title, intent });
+      printPreview.open({ ...exported, title: snapshot.title, documentKey: snapshot.documentKey, intent });
       return;
     }
     const exported = await build(null);
-    const target = unwrap(await window.workspaceFiles.exportHtml({ name: snapshot.title, html: exported.html }));
+    const target = unwrap(await window.workspaceFiles.exportHtml({ name: snapshot.title, documentKey: snapshot.documentKey, html: exported.html }));
     $('status').textContent = target ? '已导出 HTML：' + target + (exported.warnings.length ? ' · ' + exported.warnings.join(' ') : '') : '已取消 HTML 导出。';
   } catch (error) { showError(error); }
   finally { htmlExportBusy = false; }
@@ -1877,6 +1892,7 @@ findPanel = bindFindPanel({
 
 const cdn = new URL(window.__TAURI__ ? './vendor/vditor' : '../../node_modules/vditor', location.href).href;
 function bindEditorControls(root = richRoot(), viewEngine = engine, getDocument = doc, side = 'left') {
+  bindRichCopy(root);
   root.addEventListener('pointerdown', () => root.parentElement.classList.remove('outline-navigation'), true);
   root.addEventListener('keydown', () => root.parentElement.classList.remove('outline-navigation'), true);
   for (const name of ['mouseover', 'focusin']) root.addEventListener(name, event => {
@@ -1932,9 +1948,10 @@ function bindEditorControls(root = richRoot(), viewEngine = engine, getDocument 
   root.addEventListener('scroll', place);
   window.addEventListener('resize', place);
 }
+$('rich').replaceChildren();
 engine = new Vditor('rich', {
   cdn, lang: 'zh_CN', mode: 'wysiwyg', height: '100%', icon: '',
-  value: sample, cache: { enable: false }, undoDelay: 200,
+  value: startup.verify ? sample : '', cache: { enable: false }, undoDelay: 200,
   link: { isOpen: false },
   toolbar: ['headings', 'bold', 'italic', 'strike', '|', 'list', 'ordered-list', 'check', '|', 'quote', 'line', 'inline-code', 'code', 'link', 'table'],
   preview: {
@@ -1943,6 +1960,7 @@ engine = new Vditor('rich', {
   },
   input: () => { if (!loading && !composing && mode === 'visual') { richDirty = true; capture(); updateUI(); } },
   after: () => {
+    performance.mark('sm-primary-ready');
     render(); bindEditorControls();
     secondary = new SecondaryPane({
       cdn, getDocument: key => documents.find(item => item.key === key),
@@ -1952,6 +1970,7 @@ engine = new Vditor('rich', {
       onReady: (root, viewEngine) => bindEditorControls(root, viewEngine, () => secondary.document, 'right'),
     });
     secondary.ready.then(async () => {
+      performance.mark('sm-secondary-ready');
       if (startup.drafts.length) {
         $('recovery-message').textContent = `上次留下了 ${startup.drafts.length} 篇未保存的文档，是否恢复？`;
         $('recovery-dialog').showModal();

@@ -96,6 +96,7 @@ test('export snapshots unsaved source without altering history, baseline or iden
     assert.equal(requests[0].documentKey, 'A');
     assert.equal(requests[0].renderDiagram, renderMermaid);
     assert.equal(requests[0].markdown, '# 未保存\r\n正文');
+    assert.equal(requests[1].documentKey, 'A');
     assert.equal(requests[1].name, '中文.md');
     assert.equal(errors.length, outcome === 'failure' ? 1 : 0);
   }

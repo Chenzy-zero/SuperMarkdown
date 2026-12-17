@@ -1,5 +1,5 @@
 # Build separate NSIS installers from one checkout. Never publish directly.
-param([string]$OutputDir = 'release-assets')
+param([string]$OutputDir = 'release-assets', [switch]$StandardOnly)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $version = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
@@ -26,15 +26,22 @@ function Build-Installer([string]$flavor, [string]$overlay) {
     return Get-Item -LiteralPath $dest
 }
 $standard = Build-Installer 'standard' ''
-$embedded = Build-Installer 'offline' 'src-tauri/tauri.offline.conf.json'
-# Size gate catches obvious packaging regressions; it is not a runtime test.
-if ($embedded.Length -lt 50MB -or ($embedded.Length - $standard.Length) -lt 50MB) { throw 'Offline installer unexpectedly small; check embedded WebView2 payload.' }
-$checksums = foreach ($installer in @($standard, $embedded)) {
+$installers = @($standard)
+if (-not $StandardOnly) {
+    $embedded = Build-Installer 'offline' 'src-tauri/tauri.offline.conf.json'
+    # Size gate catches obvious packaging regressions.
+    if ($embedded.Length -lt 50MB -or ($embedded.Length - $standard.Length) -lt 50MB) { throw 'Offline installer unexpectedly small; check embedded WebView2 payload.' }
+    $installers += $embedded
+}
+$checksums = foreach ($installer in $installers) {
     $digest = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Host "$($installer.Name): $($installer.Length) bytes, SHA256 $digest"
     "$digest  $($installer.Name)"
 }
 $checksums | Set-Content -LiteralPath (Join-Path $OutputDir 'SHA256SUMS.txt') -Encoding utf8NoBOM
 if ($env:GITHUB_STEP_SUMMARY) {
-    @("Standard: $($standard.Name) ($($standard.Length) bytes)", "Offline: $($embedded.Name) ($($embedded.Length) bytes)", $checksums) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+    foreach ($installer in $installers) {
+        "$($installer.Name) ($($installer.Length) bytes)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+    }
+    $checksums | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 }

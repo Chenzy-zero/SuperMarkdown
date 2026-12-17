@@ -1,5 +1,5 @@
 //! Windows PDF export: isolated script-disabled custom-protocol document,
-//! user-selected new PDF, native callback, no overwrite publication.
+//! validated staging file and revision-checked replacement.
 use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, Runtime, UriSchemeContext, http::{Request, Response}};
@@ -38,7 +38,11 @@ pub(crate) fn document_response<R: Runtime>(ctx: UriSchemeContext<'_, R>, reques
 }
 
 #[derive(Deserialize)]
-pub(crate) struct PdfRequest { name: String, html: String, paper: String, margin: String }
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PdfRequest {
+    name: String, html: String, paper: String, margin: String,
+    document_key: Option<String>,
+}
 
 fn dimensions(paper: &str, margin: &str) -> Result<(f64,f64,f64),String> {
     let (w,h) = match paper { "A4" => (210.0/25.4,297.0/25.4), "Letter" => (8.5,11.0),
@@ -72,7 +76,7 @@ mod native {
     use tauri_plugin_dialog::DialogExt;
     use webview2_com::{PrintToPdfCompletedHandler,Microsoft::Web::WebView2::Win32::{ICoreWebView2_7,ICoreWebView2Environment6}};
     use windows_core::{Interface,PCWSTR};
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW,MOVEFILE_WRITE_THROUGH};
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW,MOVEFILE_WRITE_THROUGH,MOVEFILE_REPLACE_EXISTING};
     use uuid::Uuid;
     const MAX_PDF: u64 = 256*1024*1024;
 
@@ -91,7 +95,7 @@ mod native {
         match fs::symlink_metadata(path) {
             Err(e) if e.kind()==std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
-            Ok(_) => Err("PDF 目标已存在，请选择新文件名；不会覆盖。".into()),
+            Ok(_) => Err("PDF 暂存路径已被占用。".into()),
         }
     }
     fn directory(path: &Path) -> Result<(),String> {
@@ -114,13 +118,39 @@ mod native {
         let name=path.file_name().and_then(|s|s.to_str()).ok_or("PDF 文件名无效。")?;
         if name.contains([':', '\\', '/']) || name.ends_with('.') || name.ends_with(' ') { return Err("PDF 文件名无效。".into()); }
         let target=parent.join(name);
-        absent(&target)?;
         Ok(target)
     }
-    fn publish(stage: &Path, target: &Path) -> Result<(),String> {
+
+    fn target_revision(target: &Path, workspace: &crate::WorkspaceState) -> Result<Option<[u8; 32]>, String> {
+        use sha2::{Digest, Sha256};
+        let key = crate::path_key(target);
+        if workspace.opened_files.lock().map_err(|_| "文件状态不可用。")?.values()
+            .any(|file| crate::path_key(&file.path) == key) {
+            return Err("无法覆盖已打开的源文件。".into());
+        }
+        let info = match fs::symlink_metadata(target) {
+            Ok(info) => info,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        if !info.is_file() || redirected(&info) || info.permissions().readonly() {
+            return Err("目标为只读文件、链接或目录。".into());
+        }
+        let mut file = fs::File::open(target).map_err(|e| e.to_string())?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0u8; 32768];
+        loop {
+            let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
+            if count == 0 { break; }
+            digest.update(&buffer[..count]);
+        }
+        Ok(Some(digest.finalize().into()))
+    }
+
+    fn publish(stage: &Path, target: &Path, workspace: &crate::WorkspaceState,
+               expected: Option<[u8; 32]>) -> Result<(),String> {
         directory(target.parent().ok_or("PDF 目标目录无效。")?)?;
         directory(stage.parent().ok_or("PDF 暂存目录无效。")?)?;
-        absent(target)?;
         let info=fs::symlink_metadata(stage).map_err(|e|e.to_string())?;
         if !info.is_file() || redirected(&info) || info.len()<10 || info.len()>MAX_PDF {
             return Err("PDF 暂存结果无效或超过 256 MiB。".into());
@@ -139,9 +169,16 @@ mod native {
         file.sync_all().map_err(|e|e.to_string())?;drop(file);
         let from:Vec<u16>=stage.as_os_str().encode_wide().chain(Some(0)).collect();
         let to:Vec<u16>=target.as_os_str().encode_wide().chain(Some(0)).collect();
-        // No REPLACE_EXISTING and no COPY_ALLOWED; target races fail closed.
-        if unsafe{MoveFileExW(from.as_ptr(),to.as_ptr(),MOVEFILE_WRITE_THROUGH)}==0 {
-            return Err(format!("PDF 发布失败，不会覆盖已有文件：{}",std::io::Error::last_os_error()));
+        if target_revision(target, workspace)? != expected {
+            return Err("生成 PDF 期间目标已变化，请重新导出。".into());
+        }
+        let flags = if expected.is_some() {
+            MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING
+        } else {
+            MOVEFILE_WRITE_THROUGH
+        };
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+            return Err(format!("写入失败，请检查文件占用或权限。{}", std::io::Error::last_os_error()));
         }
         Ok(())
     }
@@ -158,14 +195,21 @@ mod native {
         }
         let _busy=Busy(&state);
         let name=Path::new(&request.name).file_stem().and_then(|s|s.to_str()).unwrap_or("导出文档");
-        let selected=app.dialog().file().set_title("导出 PDF（请选择新文件名）")
-            .add_filter("PDF",&["pdf"]).set_file_name(format!("{name}.pdf")).blocking_save_file();
-        let Some(selected)=selected else {return Ok(None);};
-        let target=target_path(&selected.into_path().map_err(|e|e.to_string())?)?;
+        let workspace = app.state::<crate::WorkspaceState>();
+        let mut dialog = app.dialog().file().set_title("导出 PDF")
+            .add_filter("PDF", &["pdf"]).set_file_name(format!("{name}.pdf"));
+        if let Some(dir) = crate::html_export::export_directory(&workspace, request.document_key.as_deref()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(selected) = dialog.blocking_save_file() else { return Ok(None); };
+        let path = selected.into_path().map_err(|e| e.to_string())?;
+        let failure = |error: String| format!("无法导出 PDF 到 {}：{error}", path.display());
+        let target = target_path(&path).map_err(failure)?;
+        let expected = target_revision(&target, &workspace).map_err(failure)?;
         let stage_dir=target.parent().ok_or("PDF 目录无效。")?.join(format!(".sm-pdf-{}",Uuid::new_v4()));
-        fs::create_dir(&stage_dir).map_err(|e|e.to_string())?;
+        fs::create_dir(&stage_dir).map_err(|e| failure(e.to_string()))?;
         let stage=stage_dir.join("document.pdf");
-        let result=render(app,&state,request.html,settings,&stage).and_then(|()|publish(&stage,&target));
+        let result=render(app,&state,request.html,settings,&stage).and_then(|()|publish(&stage, &target, &workspace, expected));
         // On timeout/failure a late WebView callback may still own the file.
         // Never delete a possibly replaced staging file, even after success.
         // Successful publication consumed the file; only remove the empty dir.
@@ -174,7 +218,7 @@ mod native {
                 if directory(&stage_dir).is_ok() { let _=fs::remove_dir(&stage_dir); }
                 Ok(Some(crate::path_string(&target)))
             }
-            Err(error) => Err(format!("{error}；原文件未改动，若有暂存内容请检查 {}",stage_dir.display())),
+            Err(error) => Err(failure(error)),
         }
     }
 
@@ -239,20 +283,31 @@ mod native {
     mod tests {
         use super::*;
         #[test]
-        fn output_rejects_existing_and_invalid_pdf_then_publishes_without_overwrite(){
+        fn publish_validates_pdf_and_replaces_only_the_selected_revision(){
+            let workspace = crate::WorkspaceState::default();
             let root=std::env::temp_dir().join(format!("sm-pdf-test-{}",Uuid::new_v4()));
             fs::create_dir(&root).unwrap();let root=dunce::canonicalize(root).unwrap();
             let target=root.join("中文.pdf");let stage=root.join("temp.pdf");
             assert!(target_path(&root.join("源.md")).is_err());
-            fs::write(&target,b"existing").unwrap();assert!(target_path(&target).is_err());
+            fs::write(&target,b"existing").unwrap();assert!(target_path(&target).is_ok());
+            let expected = target_revision(&target, &workspace).unwrap();
+            fs::write(&stage, b"bad").unwrap();
+            assert!(publish(&stage, &target, &workspace, expected).is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"existing");
             fs::write(&stage,b"%PDF-1.7\n%%EOF\n").unwrap();
-            assert!(publish(&stage,&target).is_err());assert_eq!(fs::read(&target).unwrap(),b"existing");
+            assert!(publish(&stage, &target, &workspace, None).is_err());assert_eq!(fs::read(&target).unwrap(),b"existing");
+            fs::write(&target, b"changed").unwrap();
+            assert!(publish(&stage, &target, &workspace, expected).is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"changed");
+            let current = target_revision(&target, &workspace).unwrap();
+            publish(&stage, &target, &workspace, current).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"%PDF-1.7\n%%EOF\n");
             fs::remove_file(&target).unwrap();fs::write(&stage,b"bad").unwrap();
-            assert!(publish(&stage,&target).is_err());assert!(!target.exists());
+            assert!(publish(&stage, &target, &workspace, None).is_err());assert!(!target.exists());
             fs::write(&stage,b"%PDF-1.7\n%%EOF\ntrailing").unwrap();
-            assert!(publish(&stage,&target).is_err());assert!(!target.exists());
+            assert!(publish(&stage, &target, &workspace, None).is_err());assert!(!target.exists());
             fs::write(&stage,b"%PDF-1.7\n%%EOF\n").unwrap();
-            assert!(publish(&stage,&target).is_ok());assert!(!stage.exists());
+            assert!(publish(&stage, &target, &workspace, None).is_ok());assert!(!stage.exists());
             assert_eq!(fs::read(&target).unwrap(),b"%PDF-1.7\n%%EOF\n");
             fs::remove_dir_all(root).unwrap();
         }

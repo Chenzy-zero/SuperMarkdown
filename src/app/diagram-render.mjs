@@ -1,3 +1,25 @@
+let loading;
+function loadMermaid() {
+  if (globalThis.mermaid) return Promise.resolve(globalThis.mermaid);
+  if (!loading) {
+    const source = document.head.querySelector('meta[name="mermaid-script"]').content;
+    loading = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = source;
+      script.onload = () => {
+        if (globalThis.mermaid) resolve(globalThis.mermaid);
+        else reject(new Error('本地图表组件初始化失败。'));
+      };
+      script.onerror = () => reject(new Error('本地图表组件加载失败。'));
+      document.head.append(script);
+    }).catch(error => {
+      loading = undefined;
+      throw error;
+    });
+  }
+  return loading;
+}
+
 let sequence = 0;
 let queue = Promise.resolve();
 export function isSafeMermaidSource(source) {
@@ -7,8 +29,9 @@ export function isSafeMermaidSource(source) {
 }
 
 export function renderMermaid(source, library = globalThis.mermaid) {
-  if (!library || !isSafeMermaidSource(source)) return Promise.reject(new Error('Unsupported Mermaid source'));
+  if (!isSafeMermaidSource(source)) return Promise.reject(new Error('Unsupported Mermaid source'));
   const work = queue.then(async () => {
+    library ??= await loadMermaid();
     library.initialize({ startOnLoad: false, securityLevel: 'strict', htmlLabels: false,
       flowchart: { htmlLabels: false }, maxTextSize: 24000, maxEdges: 500,
       suppressErrorRendering: true });

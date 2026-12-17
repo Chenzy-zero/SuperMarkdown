@@ -11,6 +11,9 @@ if (!window.workspaceFiles && typeof invoke === "function") {
     }
   };
 
+  // Begin loading preferences and recovery data while editor scripts initialize.
+  performance.mark('sm-ipc-start');
+  let initial = call("startup").finally(() => performance.mark('sm-ipc-end'));
   window.workspaceFiles = {
     exportHtml: request => call("export_html", { request }),
     exportPdf: request => call("export_pdf", { request }),
@@ -26,7 +29,11 @@ if (!window.workspaceFiles && typeof invoke === "function") {
     readExportImage: request => call("read_export_image", { request }),
     preferences: value => call("preferences", { value }),
     parentFolder: root => call("parent_folder", { root }),
-    startup: () => call("startup"),
+    startup: () => {
+      const result = initial ?? call("startup");
+      initial = null;
+      return result;
+    },
     activeFolder: key => call("active_folder", { key }),
     takeOpenFiles: () => call("take_open_files"),
     onFilesPending: callback => {
