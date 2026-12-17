@@ -6,7 +6,7 @@
 
 ## 下载与启动
 
-从 [GitHub Releases](https://github.com/Chenzy-zero/SuperMarkdown/releases) 下载 Windows x64 安装包或 ZIP。解压版需要完整解压后运行 `SuperMarkdown.exe`，不需要 Node.js、pnpm 或额外的 Electron。
+下载 [SuperMarkdown 1.0.3 Windows x64 标准版](https://github.com/Chenzy-zero/SuperMarkdown/releases/download/v1.0.3/SuperMarkdown-1.0.3-windows-x64-setup.exe)。已安装 WebView2 可断网安装，缺少运行时需联网下载。
 
 - [0.2.0 版本说明](docs/releases/0.2.0.md)
 - [0.2.1 文件关联修复](docs/releases/0.2.1.md)
@@ -18,6 +18,7 @@
 - [0.5.0 Tauri 2 Windows x64 正式版](https://github.com/Chenzy-zero/SuperMarkdown/releases/tag/v0.5.0)
 - [0.6.0 Tauri 2 Windows x64 正式版](https://github.com/Chenzy-zero/SuperMarkdown/releases/tag/v0.6.0)
 - [1.0.2 图片及 Mermaid 兼容性更新](docs/releases/1.0.2.md)
+- [1.0.3 富文本复制、导出与启动优化](docs/releases/1.0.3.md)
 - [文件保存与恢复说明](docs/saving-and-recovery.md)
 - 历史 `v0.1.0` 是不支持正文保存的验证版本；升级前请先复制保留旧窗口中的内容。
 
@@ -58,7 +59,7 @@ Markdown 默认可视编辑，TXT、代码和其他文本原样显示。1.0.2 �
 
 **图片资源检查（只读）**：在已保存 Markdown 的文件菜单中检查当前托管目录和已解析图片引用，报告缺失、格式异常及未检查项；不联网、不迁移、不清理文件。
 
-**独立 HTML 导出**：Tauri 文件菜单可将当前未保存 Markdown 导出为单文件离线 HTML，内联固定样式、代码着色和受控本地图片，不改变源文件保存状态。公式/图表回退为可读源码；安全边界、限制与待验收项见 [HTML 导出](docs/html-export.md)。
+**独立 HTML 导出**：Tauri 文件菜单可将当前未保存 Markdown 导出为单文件离线 HTML，内联固定样式、代码着色和受控本地图片，不改变源文件保存状态。公式和无法渲染的图表回退为可读源码；安全边界、限制与待验收项见 [HTML 导出](docs/html-export.md)。
 
 **本地图片资产**：Tauri 版已增加“插入图片…”操作，先选择或保存 Markdown，再经系统文件对话框选取 PNG、JPEG、GIF、WebP（≤8 MiB）。图片存入与文档同级的 <文档名>.assets/，正文仅插入相对路径；重新打开时离线预览。未保存文档先保存，失败不写正文。可在 Markdown 编辑区按 **Ctrl+V** 粘贴 Windows 截图：自动导入同级资源目录并插入相对链接，普通文字粘贴不受影响。未命名文档会先要求保存。也可从 Windows 资源管理器将 PNG、JPEG、GIF 或 WebP 图片拖入 Markdown 编辑区，支持多图按顺序插入；混合拖入的文本文件仍按原有方式打开。图片拖入仅支持 Tauri 原生宿主，Electron 遗留验证宿主保持原有文件拖放行为。当前不会自动迁移另存为后的图片目录。详见 [图片管理与安全边界](docs/image-assets.md)。
 
@@ -122,7 +123,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo check --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-`pnpm dev:tauri` 和 `pnpm build:tauri` 使用固定版本 `@tauri-apps/cli@2.12.6`，Rust 依赖由 `src-tauri/Cargo.lock` 锁定。标准版缺失 WebView2 时联网安装；自 1.0.1 起提供完整离线安装包。
+`pnpm dev:tauri` 和 `pnpm build:tauri` 使用固定版本 `@tauri-apps/cli@2.12.6`，Rust 依赖由 `src-tauri/Cargo.lock` 锁定。标准版缺失 WebView2 时联网安装。
 
 ### 历史 Electron 回归工具
 
@@ -159,7 +160,7 @@ Tauri 2 位于 `src-tauri/`，自 v0.5.0 起是唯一正式发行线。Electron 
 
 开发、测试和打包命令见上方 [Tauri 2 开发说明](#开发tauri-2-主线)。正式应用标识为 `local.supermarkdown`，草稿与偏好写入 `%APPDATA%\local.supermarkdown`；从 `v0.4.0-tauri-poc.1` 迁移用户数据的步骤见 [docs/tauri.md](docs/tauri.md)。
 
-正式发布由 `.github/workflows/tauri-release.yml` 管理：推送与应用版本一致的 `vX.Y.Z` Tag 后，自动执行版本校验、Rust/Node 测试、Windows NSIS 构建、SHA256 计算和 GitHub Release 上传。Tauri CLI 固定为 `@tauri-apps/cli@2.12.6`。
+正式发布由 `.github/workflows/tauri-release.yml` 管理：合入对应版本的发布标记文件或推送与应用版本一致的 `vX.Y.Z` Tag 后，自动执行版本校验、Rust/Node 测试、Windows NSIS 构建、SHA256 计算和 GitHub Release 上传。Tauri CLI 固定为 `@tauri-apps/cli@2.12.6`。
 
 ## 许可协议
 
@@ -193,4 +194,4 @@ Tauri 2 位于 `src-tauri/`，自 v0.5.0 起是唯一正式发行线。Electron 
 
 ## Windows 离线安装包（1.0.1 起）
 
-发布提供标准轻量版与 `*-windows-x64-offline-setup.exe` 两种安装包。离线版使用内嵌 WebView2 Evergreen 离线安装程序，同一应用版本、标识和数据目录；缺少运行时时无需联网下载安装。构建环境仍需联网获取依赖。单独构建：`pnpm build:tauri:offline`；本地分别构建两包及校验文件：先 `node tools/prepare-tauri-frontend.cjs`，再 `pwsh -File tools/build-tauri-installers.ps1`（须使用干净输出目录）。目标 Windows 断网实测、权限及运行时更新边界见 [离线安装验收](docs/releases/1.0.1.md)。
+1.0.3 仅发布标准版，开发者可使用 `pwsh -File tools/build-tauri-installers.ps1 -StandardOnly` 单独打包标准版并生成校验文件（先运行 `node tools/prepare-tauri-frontend.cjs`）。历史离线安装包见 [v1.0.2](https://github.com/Chenzy-zero/SuperMarkdown/releases/tag/v1.0.2)。离线版使用内嵌 WebView2 Evergreen 离线安装程序，同一应用版本、标识和数据目录；缺少运行时时无需联网下载安装。构建环境仍需联网获取依赖。单独构建：`pnpm build:tauri:offline`；本地分别构建两包及校验文件：先 `node tools/prepare-tauri-frontend.cjs`，再 `pwsh -File tools/build-tauri-installers.ps1`（须使用干净输出目录）。目标 Windows 断网实测、权限及运行时更新边界见 [离线安装验收](docs/releases/1.0.1.md)。
